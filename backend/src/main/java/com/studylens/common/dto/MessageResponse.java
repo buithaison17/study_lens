@@ -1,3 +1,3 @@
-package com.studylens.auth.dto;
+package com.studylens.common.dto;
 
 public record MessageResponse(String message) {}

@@ -2,7 +2,7 @@ package com.studylens.auth.dto;
 
 import com.studylens.auth.model.AuthProvider;
 import com.studylens.auth.model.User;
-import com.studylens.auth.security.AuthPrincipal;
+import com.studylens.common.security.AuthPrincipal;
 
 public record AuthUserResponse(
         String id,

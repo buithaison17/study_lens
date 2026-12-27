@@ -1,6 +1,8 @@
-package com.studylens.auth.exception;
+package com.studylens.common.exception;
 
-import com.studylens.auth.dto.ApiErrorResponse;
+import com.studylens.auth.exception.AuthErrorCode;
+import com.studylens.auth.exception.AuthException;
+import com.studylens.common.dto.ApiErrorResponse;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;

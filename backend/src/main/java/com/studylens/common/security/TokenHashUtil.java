@@ -1,4 +1,4 @@
-package com.studylens.auth.security;
+package com.studylens.common.security;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;

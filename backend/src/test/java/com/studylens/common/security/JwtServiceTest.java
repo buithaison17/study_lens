@@ -1,11 +1,11 @@
-package com.studylens.auth.security;
+package com.studylens.common.security;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.studylens.auth.model.AuthProvider;
 import com.studylens.auth.model.User;
-import com.studylens.config.AppProperties;
+import com.studylens.common.config.AppProperties;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;

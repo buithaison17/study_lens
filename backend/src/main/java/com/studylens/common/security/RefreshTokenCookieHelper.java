@@ -1,6 +1,6 @@
-package com.studylens.auth.security;
+package com.studylens.common.security;
 
-import com.studylens.config.AppProperties;
+import com.studylens.common.config.AppProperties;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.Duration;

@@ -1,4 +1,4 @@
-package com.studylens.auth.security;
+package com.studylens.common.security;
 
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;

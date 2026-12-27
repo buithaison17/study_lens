@@ -1,4 +1,4 @@
-package com.studylens.auth.dto;
+package com.studylens.common.dto;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import java.time.Instant;

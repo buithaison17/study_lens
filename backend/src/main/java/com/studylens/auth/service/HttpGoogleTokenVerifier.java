@@ -2,7 +2,7 @@ package com.studylens.auth.service;
 
 import com.studylens.auth.exception.AuthErrorCode;
 import com.studylens.auth.exception.AuthException;
-import com.studylens.config.AppProperties;
+import com.studylens.common.config.AppProperties;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;

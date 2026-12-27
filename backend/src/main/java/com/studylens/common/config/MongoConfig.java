@@ -1,4 +1,4 @@
-package com.studylens.config;
+package com.studylens.common.config;
 
 import org.springframework.context.annotation.Configuration;
 import org.springframework.data.mongodb.config.EnableMongoAuditing;

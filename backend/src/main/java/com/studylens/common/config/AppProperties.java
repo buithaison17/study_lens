@@ -1,4 +1,4 @@
-package com.studylens.config;
+package com.studylens.common.config;
 
 import java.util.List;
 import org.springframework.boot.context.properties.ConfigurationProperties;

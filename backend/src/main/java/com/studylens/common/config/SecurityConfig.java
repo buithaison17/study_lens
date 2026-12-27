@@ -1,9 +1,9 @@
-package com.studylens.config;
+package com.studylens.common.config;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.studylens.auth.dto.ApiErrorResponse;
+import com.studylens.common.dto.ApiErrorResponse;
 import com.studylens.auth.exception.AuthErrorCode;
-import com.studylens.auth.security.JwtAuthenticationFilter;
+import com.studylens.common.security.JwtAuthenticationFilter;
 import jakarta.servlet.http.HttpServletResponse;
 import java.time.Instant;
 import java.util.List;

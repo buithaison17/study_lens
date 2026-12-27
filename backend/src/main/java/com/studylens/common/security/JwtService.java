@@ -1,8 +1,8 @@
-package com.studylens.auth.security;
+package com.studylens.common.security;
 
 import com.studylens.auth.model.AuthProvider;
 import com.studylens.auth.model.User;
-import com.studylens.config.AppProperties;
+import com.studylens.common.config.AppProperties;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.JwtException;
 import io.jsonwebtoken.Jwts;
