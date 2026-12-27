@@ -4,6 +4,7 @@ dist/
 *.local
 backend/.gradle/
 backend/build/
+backend/bin/
 
 # Environment secrets
 .env
