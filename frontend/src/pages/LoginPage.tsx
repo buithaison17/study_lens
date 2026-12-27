@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { Controller, useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
+import { toast } from 'sonner'
 import { AlertCircleIcon } from 'lucide-react'
 import { AuthLayout } from '@/components/auth/AuthLayout'
 import {
@@ -60,6 +61,9 @@ export function LoginPage() {
     setServerError(null)
     try {
       await loginWithEmail(values)
+      toast.success('Đăng nhập thành công!', {
+        description: 'Chào mừng bạn quay lại StudyLens.',
+      })
       navigate('/', { replace: true })
     } catch (error) {
       setServerError(
@@ -80,6 +84,9 @@ export function LoginPage() {
     setIsGoogleLoading(true)
     try {
       await loginWithGoogle()
+      toast.success('Đăng nhập thành công!', {
+        description: 'Chào mừng bạn quay lại StudyLens.',
+      })
       navigate('/', { replace: true })
     } catch (error) {
       setServerError(

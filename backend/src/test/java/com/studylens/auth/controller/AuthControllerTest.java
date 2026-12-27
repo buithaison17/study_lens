@@ -12,19 +12,18 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.studylens.auth.dto.AuthResponse;
 import com.studylens.auth.dto.AuthUserResponse;
-import com.studylens.auth.dto.LogoutRequest;
-import com.studylens.auth.dto.RefreshTokenRequest;
 import com.studylens.auth.exception.AuthErrorCode;
 import com.studylens.auth.exception.AuthException;
-import com.studylens.common.exception.GlobalExceptionHandler;
 import com.studylens.auth.model.AuthProvider;
 import com.studylens.auth.model.User;
+import com.studylens.auth.service.AuthService;
+import com.studylens.auth.service.AuthSessionResult;
+import com.studylens.common.config.AppProperties;
+import com.studylens.common.config.SecurityConfig;
+import com.studylens.common.exception.GlobalExceptionHandler;
 import com.studylens.common.security.JwtAuthenticationFilter;
 import com.studylens.common.security.JwtService;
 import com.studylens.common.security.RefreshTokenCookieHelper;
-import com.studylens.auth.service.AuthService;
-import com.studylens.common.config.AppProperties;
-import com.studylens.common.config.SecurityConfig;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -58,10 +57,9 @@ class AuthControllerTest {
     private AuthService authService;
 
     @Test
-    void registerReturnsCreatedWithBearerPayloadAndHttpOnlyCookie() throws Exception {
+    void registerReturnsCreatedUserWithoutSessionCookie() throws Exception {
         AuthUserResponse user = new AuthUserResponse("u-1", "Minh Anh", "minhanh@studylens.vn", AuthProvider.EMAIL);
-        when(authService.register(any()))
-                .thenReturn(AuthResponse.bearer("access-jwt", "refresh-opaque", 900L, user));
+        when(authService.register(any())).thenReturn(user);
 
         mockMvc.perform(post("/api/v1/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -73,11 +71,10 @@ class AuthControllerTest {
                                 }
                                 """))
                 .andExpect(status().isCreated())
-                .andExpect(header().string(HttpHeaders.SET_COOKIE, containsString("studylens_refresh_token=refresh-opaque")))
-                .andExpect(header().string(HttpHeaders.SET_COOKIE, containsString("HttpOnly")))
-                .andExpect(jsonPath("$.tokenType").value("Bearer"))
-                .andExpect(jsonPath("$.accessToken").value("access-jwt"))
-                .andExpect(jsonPath("$.user.provider").value("email"));
+                .andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE))
+                .andExpect(jsonPath("$.id").value("u-1"))
+                .andExpect(jsonPath("$.email").value("minhanh@studylens.vn"))
+                .andExpect(jsonPath("$.provider").value("email"));
     }
 
     @Test
@@ -95,6 +92,28 @@ class AuthControllerTest {
                 .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"))
                 .andExpect(jsonPath("$.fieldErrors.email").exists())
                 .andExpect(jsonPath("$.fieldErrors.password").exists());
+    }
+
+    @Test
+    void loginSetsHttpOnlyCookieAndOmitsRefreshTokenFromJson() throws Exception {
+        AuthUserResponse user = new AuthUserResponse("u-1", "Minh Anh", "minhanh@studylens.vn", AuthProvider.EMAIL);
+        when(authService.login(any()))
+                .thenReturn(new AuthSessionResult(AuthResponse.bearer("access-jwt", 900L, user), "refresh-opaque"));
+
+        mockMvc.perform(post("/api/v1/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "email": "minhanh@studylens.vn",
+                                  "password": "password123"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.SET_COOKIE, containsString("studylens_refresh_token=refresh-opaque")))
+                .andExpect(header().string(HttpHeaders.SET_COOKIE, containsString("HttpOnly")))
+                .andExpect(jsonPath("$.accessToken").value("access-jwt"))
+                .andExpect(jsonPath("$.refreshToken").doesNotExist())
+                .andExpect(jsonPath("$.user.provider").value("email"));
     }
 
     @Test
@@ -118,16 +137,25 @@ class AuthControllerTest {
     }
 
     @Test
-    void refreshAcceptsHttpOnlyCookieWithoutBody() throws Exception {
+    void refreshReadsExclusiveHttpOnlyCookieAndRotatesIt() throws Exception {
         AuthUserResponse user = new AuthUserResponse("u-1", "Minh Anh", "minhanh@studylens.vn", AuthProvider.EMAIL);
-        when(authService.refresh(new RefreshTokenRequest("cookie-refresh")))
-                .thenReturn(AuthResponse.bearer("new-access", "new-refresh", 900L, user));
+        when(authService.refresh("cookie-refresh"))
+                .thenReturn(new AuthSessionResult(AuthResponse.bearer("new-access", 900L, user), "new-refresh"));
 
         mockMvc.perform(post("/api/v1/auth/refresh")
                         .cookie(new Cookie("studylens_refresh_token", "cookie-refresh")))
                 .andExpect(status().isOk())
                 .andExpect(header().string(HttpHeaders.SET_COOKIE, containsString("studylens_refresh_token=new-refresh")))
-                .andExpect(jsonPath("$.accessToken").value("new-access"));
+                .andExpect(header().string(HttpHeaders.SET_COOKIE, containsString("HttpOnly")))
+                .andExpect(jsonPath("$.accessToken").value("new-access"))
+                .andExpect(jsonPath("$.refreshToken").doesNotExist());
+    }
+
+    @Test
+    void refreshReturnsUnauthorizedWhenCookieMissing() throws Exception {
+        mockMvc.perform(post("/api/v1/auth/refresh"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("INVALID_TOKEN"));
     }
 
     @Test
@@ -137,7 +165,7 @@ class AuthControllerTest {
                 .andExpect(status().isNoContent())
                 .andExpect(header().string(HttpHeaders.SET_COOKIE, containsString("Max-Age=0")));
 
-        verify(authService).logout(new LogoutRequest("cookie-refresh"));
+        verify(authService).logout("cookie-refresh");
     }
 
     @Test

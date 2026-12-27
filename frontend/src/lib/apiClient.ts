@@ -4,8 +4,8 @@ import axios, {
 } from 'axios'
 
 const ACCESS_TOKEN_KEY = 'studylens_access_token'
-const REFRESH_TOKEN_KEY = 'studylens_refresh_token'
 const SESSION_USER_KEY = 'studylens_auth_user'
+const LEGACY_REFRESH_TOKEN_KEY = 'studylens_refresh_token'
 
 export interface BackendApiErrorPayload {
   code?: string
@@ -45,14 +45,13 @@ export function getApiBaseUrl(): string {
 
 export const tokenStorage = {
   getAccessToken: () => readStorage(ACCESS_TOKEN_KEY),
-  getRefreshToken: () => readStorage(REFRESH_TOKEN_KEY),
-  saveTokens(accessToken: string, refreshToken?: string | null): void {
+  saveAccessToken(accessToken: string): void {
     writeStorage(ACCESS_TOKEN_KEY, accessToken)
-    if (refreshToken) writeStorage(REFRESH_TOKEN_KEY, refreshToken)
+    removeStorage(LEGACY_REFRESH_TOKEN_KEY)
   },
   clearAll(): void {
     removeStorage(ACCESS_TOKEN_KEY)
-    removeStorage(REFRESH_TOKEN_KEY)
+    removeStorage(LEGACY_REFRESH_TOKEN_KEY)
     removeStorage(SESSION_USER_KEY)
   },
 }
@@ -84,7 +83,7 @@ function removeStorage(key: string): void {
 const refreshHttp = axios.create({
   baseURL: getApiBaseUrl(),
   withCredentials: true,
-  headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+  headers: { Accept: 'application/json' },
 })
 
 export const apiClient = axios.create({
@@ -100,19 +99,18 @@ async function refreshSessionTokens(): Promise<boolean> {
 
   inFlightRefresh = (async () => {
     try {
-      const refreshToken = tokenStorage.getRefreshToken()
+      // Refresh token is sent automatically via HttpOnly cookie
       const { data } = await refreshHttp.post<{
         accessToken?: string
-        refreshToken?: string
         user?: unknown
-      }>('/api/v1/auth/refresh', refreshToken ? { refreshToken } : {})
+      }>('/api/v1/auth/refresh')
 
       if (!data.accessToken) {
         tokenStorage.clearAll()
         return false
       }
 
-      tokenStorage.saveTokens(data.accessToken, data.refreshToken)
+      tokenStorage.saveAccessToken(data.accessToken)
       if (data.user) writeStorage(SESSION_USER_KEY, JSON.stringify(data.user))
       return true
     } catch {
@@ -168,7 +166,9 @@ apiClient.interceptors.response.use(
   },
 )
 
-function toApiClientError(error: AxiosError<BackendApiErrorPayload>): ApiClientError {
+function toApiClientError(
+  error: AxiosError<BackendApiErrorPayload>,
+): ApiClientError {
   if (!error.response) {
     return new ApiClientError(
       0,

@@ -4,14 +4,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.studylens.auth.dto.AuthResponse;
+import com.studylens.auth.dto.AuthUserResponse;
 import com.studylens.auth.dto.ForgotPasswordRequest;
 import com.studylens.auth.dto.GoogleLoginRequest;
 import com.studylens.auth.dto.LoginRequest;
-import com.studylens.auth.dto.RefreshTokenRequest;
 import com.studylens.auth.dto.RegisterRequest;
 import com.studylens.auth.dto.ResetPasswordRequest;
 import com.studylens.auth.exception.AuthErrorCode;
@@ -23,9 +23,9 @@ import com.studylens.auth.model.User;
 import com.studylens.auth.repository.PasswordResetTokenRepository;
 import com.studylens.auth.repository.RefreshTokenRepository;
 import com.studylens.auth.repository.UserRepository;
+import com.studylens.common.config.AppProperties;
 import com.studylens.common.security.JwtService;
 import com.studylens.common.security.TokenHashUtil;
-import com.studylens.common.config.AppProperties;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -86,7 +86,7 @@ class AuthServiceTest {
     }
 
     @Test
-    void registerCreatesUserAndReturnsTokens() {
+    void registerCreatesUserWithoutIssuingSession() {
         when(userRepository.existsByEmail("an@studylens.vn")).thenReturn(false);
         when(userRepository.save(any(User.class))).thenAnswer(inv -> {
             User saved = inv.getArgument(0);
@@ -94,16 +94,13 @@ class AuthServiceTest {
             return saved;
         });
 
-        AuthResponse response = authService.register(new RegisterRequest("  An Nguyen ", "  AN@StudyLens.vn ", "secret1234"));
+        AuthUserResponse user = authService.register(new RegisterRequest("  An Nguyen ", "  AN@StudyLens.vn ", "secret1234"));
 
-        assertThat(response.tokenType()).isEqualTo("Bearer");
-        assertThat(response.accessToken()).isNotBlank();
-        assertThat(response.refreshToken()).isNotBlank();
-        assertThat(response.user().id()).isEqualTo("u-1");
-        assertThat(response.user().email()).isEqualTo("an@studylens.vn");
-        assertThat(response.user().fullName()).isEqualTo("An Nguyen");
-        assertThat(response.user().provider()).isEqualTo(AuthProvider.EMAIL);
-        verify(refreshTokenRepository).save(any(RefreshToken.class));
+        assertThat(user.id()).isEqualTo("u-1");
+        assertThat(user.email()).isEqualTo("an@studylens.vn");
+        assertThat(user.fullName()).isEqualTo("An Nguyen");
+        assertThat(user.provider()).isEqualTo(AuthProvider.EMAIL);
+        verify(refreshTokenRepository, never()).save(any(RefreshToken.class));
     }
 
     @Test
@@ -135,7 +132,7 @@ class AuthServiceTest {
     }
 
     @Test
-    void loginWithGoogleCreatesNewUser() {
+    void loginWithGoogleCreatesNewUserAndIssuesSession() {
         when(googleTokenVerifier.verify("google-id-token"))
                 .thenReturn(new GoogleIdTokenInfo("sub-999", "hoa@gmail.com", "Hoa Tran", true));
         when(userRepository.findByEmail("hoa@gmail.com")).thenReturn(Optional.empty());
@@ -145,11 +142,13 @@ class AuthServiceTest {
             return saved;
         });
 
-        AuthResponse response = authService.loginWithGoogle(new GoogleLoginRequest("google-id-token"));
+        AuthSessionResult session = authService.loginWithGoogle(new GoogleLoginRequest("google-id-token"));
 
-        assertThat(response.user().id()).isEqualTo("u-google");
-        assertThat(response.user().provider()).isEqualTo(AuthProvider.GOOGLE);
-        assertThat(response.user().email()).isEqualTo("hoa@gmail.com");
+        assertThat(session.refreshToken()).isNotBlank();
+        assertThat(session.response().accessToken()).isNotBlank();
+        assertThat(session.response().user().id()).isEqualTo("u-google");
+        assertThat(session.response().user().provider()).isEqualTo(AuthProvider.GOOGLE);
+        assertThat(session.response().user().email()).isEqualTo("hoa@gmail.com");
     }
 
     @Test
@@ -162,11 +161,11 @@ class AuthServiceTest {
         when(refreshTokenRepository.findByTokenHash(TokenHashUtil.sha256Hex(rawRefresh))).thenReturn(Optional.of(existing));
         when(userRepository.findById("u-1")).thenReturn(Optional.of(user));
 
-        AuthResponse response = authService.refresh(new RefreshTokenRequest(rawRefresh));
+        AuthSessionResult session = authService.refresh(rawRefresh);
 
         assertThat(existing.isRevoked()).isTrue();
-        assertThat(response.accessToken()).isNotBlank();
-        assertThat(response.refreshToken()).isNotEqualTo(rawRefresh);
+        assertThat(session.response().accessToken()).isNotBlank();
+        assertThat(session.refreshToken()).isNotEqualTo(rawRefresh);
     }
 
     @Test

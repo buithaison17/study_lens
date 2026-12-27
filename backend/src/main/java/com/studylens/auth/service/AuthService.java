@@ -5,8 +5,6 @@ import com.studylens.auth.dto.AuthUserResponse;
 import com.studylens.auth.dto.ForgotPasswordRequest;
 import com.studylens.auth.dto.GoogleLoginRequest;
 import com.studylens.auth.dto.LoginRequest;
-import com.studylens.auth.dto.LogoutRequest;
-import com.studylens.auth.dto.RefreshTokenRequest;
 import com.studylens.auth.dto.RegisterRequest;
 import com.studylens.auth.dto.ResetPasswordRequest;
 import com.studylens.auth.exception.AuthErrorCode;
@@ -18,9 +16,9 @@ import com.studylens.auth.model.User;
 import com.studylens.auth.repository.PasswordResetTokenRepository;
 import com.studylens.auth.repository.RefreshTokenRepository;
 import com.studylens.auth.repository.UserRepository;
+import com.studylens.common.config.AppProperties;
 import com.studylens.common.security.JwtService;
 import com.studylens.common.security.TokenHashUtil;
-import com.studylens.common.config.AppProperties;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -61,7 +59,7 @@ public class AuthService {
         this.appProperties = appProperties;
     }
 
-    public AuthResponse register(RegisterRequest request) {
+    public AuthUserResponse register(RegisterRequest request) {
         String normalizedEmail = normalizeEmail(request.email());
 
         if (userRepository.existsByEmail(normalizedEmail)) {
@@ -77,13 +75,13 @@ public class AuthService {
 
         try {
             User saved = userRepository.save(user);
-            return issueTokenPair(saved);
+            return AuthUserResponse.from(saved);
         } catch (DuplicateKeyException ex) {
             throw emailAlreadyExists();
         }
     }
 
-    public AuthResponse login(LoginRequest request) {
+    public AuthSessionResult login(LoginRequest request) {
         String normalizedEmail = normalizeEmail(request.email());
 
         User user = userRepository.findByEmail(normalizedEmail)
@@ -94,10 +92,10 @@ public class AuthService {
             throw invalidCredentials();
         }
 
-        return issueTokenPair(user);
+        return issueSession(user);
     }
 
-    public AuthResponse loginWithGoogle(GoogleLoginRequest request) {
+    public AuthSessionResult loginWithGoogle(GoogleLoginRequest request) {
         GoogleIdTokenInfo info = googleTokenVerifier.verify(request.idToken());
         String normalizedEmail = normalizeEmail(info.email());
 
@@ -116,11 +114,15 @@ public class AuthService {
                         AuthProvider.GOOGLE,
                         info.subject())));
 
-        return issueTokenPair(user);
+        return issueSession(user);
     }
 
-    public AuthResponse refresh(RefreshTokenRequest request) {
-        String tokenHash = TokenHashUtil.sha256Hex(request.refreshToken());
+    public AuthSessionResult refresh(String rawRefreshToken) {
+        if (rawRefreshToken == null || rawRefreshToken.isBlank()) {
+            throw invalidToken();
+        }
+
+        String tokenHash = TokenHashUtil.sha256Hex(rawRefreshToken.trim());
 
         RefreshToken stored = refreshTokenRepository.findByTokenHash(tokenHash)
                 .orElseThrow(AuthService::invalidToken);
@@ -144,11 +146,14 @@ public class AuthService {
         stored.setRevoked(true);
         refreshTokenRepository.save(stored);
 
-        return issueTokenPair(user);
+        return issueSession(user);
     }
 
-    public void logout(LogoutRequest request) {
-        String tokenHash = TokenHashUtil.sha256Hex(request.refreshToken());
+    public void logout(String rawRefreshToken) {
+        if (rawRefreshToken == null || rawRefreshToken.isBlank()) {
+            return;
+        }
+        String tokenHash = TokenHashUtil.sha256Hex(rawRefreshToken.trim());
         refreshTokenRepository.findByTokenHash(tokenHash).ifPresent(token -> {
             if (!token.isRevoked()) {
                 token.setRevoked(true);
@@ -210,7 +215,7 @@ public class AuthService {
         revokeAllUserRefreshTokens(user.getId());
     }
 
-    private AuthResponse issueTokenPair(User user) {
+    private AuthSessionResult issueSession(User user) {
         String accessToken = jwtService.generateAccessToken(user);
         String rawRefreshToken = TokenHashUtil.generateOpaqueToken();
         String refreshTokenHash = TokenHashUtil.sha256Hex(rawRefreshToken);
@@ -218,11 +223,11 @@ public class AuthService {
         Instant expiresAt = Instant.now().plusMillis(appProperties.jwt().refreshTokenExpirationMs());
         refreshTokenRepository.save(new RefreshToken(user.getId(), refreshTokenHash, expiresAt));
 
-        return AuthResponse.bearer(
+        AuthResponse response = AuthResponse.bearer(
                 accessToken,
-                rawRefreshToken,
                 jwtService.getAccessTokenExpirationSeconds(),
                 AuthUserResponse.from(user));
+        return new AuthSessionResult(response, rawRefreshToken);
     }
 
     private void revokeAllUserRefreshTokens(String userId) {

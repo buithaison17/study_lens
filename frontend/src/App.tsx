@@ -1,6 +1,7 @@
 import { useEffect, type ReactNode } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { Spinner } from '@/components/ui/spinner'
+import { Toaster } from '@/components/ui/sonner'
 import { CourseDetailPage } from '@/pages/CourseDetailPage'
 import { DashboardPage } from '@/pages/DashboardPage'
 import { EssayTakePage } from '@/pages/EssayTakePage'
@@ -40,6 +41,7 @@ function RequireAuth({ children }: { children: ReactNode }) {
 export function App() {
   return (
     <BrowserRouter>
+      <Toaster />
       <Routes>
         <Route path="/" element={<RequireAuth><DashboardPage /></RequireAuth>} />
         <Route path="/login" element={<LoginPage />} />

@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { Controller, useForm, useWatch } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
+import { toast } from 'sonner'
 import { AlertCircleIcon } from 'lucide-react'
 import { AuthLayout } from '@/components/auth/AuthLayout'
 import {
@@ -65,7 +66,10 @@ export function RegisterPage() {
     setServerError(null)
     try {
       await registerWithEmail(values)
-      navigate('/', { replace: true })
+      toast.success('Đăng ký thành công!', {
+        description: 'Tài khoản StudyLens đã được tạo. Vui lòng đăng nhập.',
+      })
+      navigate('/login', { replace: true })
     } catch (error) {
       setServerError(
         error instanceof AuthServiceError
@@ -85,6 +89,9 @@ export function RegisterPage() {
     setIsGoogleLoading(true)
     try {
       await loginWithGoogle()
+      toast.success('Đăng nhập thành công!', {
+        description: 'Chào mừng bạn đến với StudyLens.',
+      })
       navigate('/', { replace: true })
     } catch (error) {
       setServerError(

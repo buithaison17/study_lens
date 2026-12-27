@@ -33,9 +33,7 @@ export const useAuthStore = create<AuthStoreState>((set) => ({
   },
 
   async registerWithEmail(payload) {
-    const user = await authService.registerWithEmail(payload)
-    set({ user, isChecking: false })
-    return user
+    return authService.registerWithEmail(payload)
   },
 
   async loginWithGoogle(idToken) {

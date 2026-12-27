@@ -25,7 +25,6 @@ export interface ResetPasswordPayload {
 
 interface AuthResponseDto {
   accessToken: string
-  refreshToken: string
   tokenType: string
   expiresIn: number
   user: AuthUser
@@ -78,7 +77,7 @@ function saveSession(user: AuthUser): void {
 }
 
 function persistAuth(dto: AuthResponseDto): AuthUser {
-  tokenStorage.saveTokens(dto.accessToken, dto.refreshToken)
+  tokenStorage.saveAccessToken(dto.accessToken)
   saveSession(dto.user)
   return dto.user
 }
@@ -112,13 +111,6 @@ export const authService = {
   },
 
   async verifySession(): Promise<AuthUser | null> {
-    const hasSessionHint = Boolean(
-      tokenStorage.getAccessToken() ||
-        tokenStorage.getRefreshToken() ||
-        this.getCurrentUser(),
-    )
-    if (!hasSessionHint) return null
-
     try {
       const { data } = await apiClient.get<AuthUser>('/api/v1/auth/me')
       saveSession(data)
@@ -133,11 +125,8 @@ export const authService = {
   },
 
   logout(): void {
-    const refreshToken = tokenStorage.getRefreshToken()
     tokenStorage.clearAll()
-    void apiClient
-      .post('/api/v1/auth/logout', refreshToken ? { refreshToken } : {}, PUBLIC_CONFIG)
-      .catch(() => {})
+    void apiClient.post('/api/v1/auth/logout', undefined, PUBLIC_CONFIG).catch(() => {})
   },
 
   async loginWithEmail(payload: LoginPayload): Promise<AuthUser> {
@@ -155,7 +144,7 @@ export const authService = {
 
   async registerWithEmail(payload: RegisterPayload): Promise<AuthUser> {
     try {
-      const { data } = await apiClient.post<AuthResponseDto>(
+      const { data } = await apiClient.post<AuthUser>(
         '/api/v1/auth/register',
         {
           fullName: payload.fullName.trim(),
@@ -164,7 +153,7 @@ export const authService = {
         },
         PUBLIC_CONFIG,
       )
-      return persistAuth(data)
+      return data
     } catch (error) {
       wrapError(error)
     }
