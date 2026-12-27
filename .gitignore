@@ -1,0 +1,20 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+*.local
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Installed local agent skills (restorable via skills-lock.json)
+.agents/
+
+# Unrelated workspace folders
+shoplite/
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+*.log

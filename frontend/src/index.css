@@ -1,0 +1,276 @@
+/* Hallmark · v2.0.0 · shape: 14-narrative-workflow · theme: DESIGN.md (pinned) · genre: editorial · hero: Stage · nav: edge-aligned · footer: single-row · surface: absolute · signature: before-after-roadmap */
+/* Hallmark · waive 7b · surface: absolute · DESIGN.md locks crisp #FFFFFF card surface over luminous tinted canvas */
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --font-heading: 'Crimson Pro', Georgia, serif;
+  --font-sans: 'Be Vietnam Pro', system-ui, -apple-system, sans-serif;
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+  --color-pillar-roadmap-bg: var(--pillar-roadmap-bg);
+  --color-pillar-roadmap-fg: var(--pillar-roadmap-fg);
+  --color-pillar-quiz-bg: var(--pillar-quiz-bg);
+  --color-pillar-quiz-fg: var(--pillar-quiz-fg);
+  --color-pillar-essay-bg: var(--pillar-essay-bg);
+  --color-pillar-essay-fg: var(--pillar-essay-fg);
+  --color-bento-streak-bg: var(--bento-streak-bg);
+  --color-bento-streak-border: var(--bento-streak-border);
+  --color-bento-streak-accent: var(--bento-streak-accent);
+  --color-bento-library-bg: var(--bento-library-bg);
+  --color-bento-library-fg: var(--bento-library-fg);
+  --color-bento-focus-bg: var(--bento-focus-bg);
+  --color-bento-focus-fg: var(--bento-focus-fg);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.35);
+  --radius-2xl: calc(var(--radius) * 1.75);
+}
+
+:root {
+  --background: #F4F8FA;
+  --foreground: #0F172A;
+  --card: #FFFFFF;
+  --card-foreground: #0F172A;
+  --popover: #FFFFFF;
+  --popover-foreground: #0F172A;
+  --primary: #0F766E;
+  --primary-foreground: #FFFFFF;
+  --secondary: #E0F2FE;
+  --secondary-foreground: #075985;
+  --muted: #EEF4F7;
+  --muted-foreground: #475569;
+  --accent: #FEF3C7;
+  --accent-foreground: #92400E;
+  --destructive: #DC2626;
+  --border: #DDE7EE;
+  --input: #CBD5E1;
+  --ring: #0D9488;
+  --chart-1: #0F766E;
+  --chart-2: #4F46E5;
+  --chart-3: #D97706;
+  --chart-4: #0284C7;
+  --chart-5: #14B8A6;
+  --radius: 0.75rem;
+  --sidebar: #F0F6F9;
+  --sidebar-foreground: #0F172A;
+  --sidebar-primary: #0F766E;
+  --sidebar-primary-foreground: #FFFFFF;
+  --sidebar-accent: #E0F2FE;
+  --sidebar-accent-foreground: #075985;
+  --sidebar-border: #DDE7EE;
+  --sidebar-ring: #0D9488;
+
+  /* StudyLens 3-pillar semantic colors */
+  --pillar-roadmap-bg: #CCFBF1;
+  --pillar-roadmap-fg: #0F766E;
+  --pillar-quiz-bg: #E0E7FF;
+  --pillar-quiz-fg: #3730A3;
+  --pillar-essay-bg: #FEF3C7;
+  --pillar-essay-fg: #92400E;
+
+  /* Bento Study Hub surface tokens */
+  --bento-hero-start: #0F766E;
+  --bento-hero-end: #0D9488;
+  --bento-streak-bg: #FFF7E6;
+  --bento-streak-border: #FCD34D;
+  --bento-streak-accent: #D97706;
+  --bento-library-bg: #EEF2FF;
+  --bento-library-fg: #312E81;
+  --bento-focus-bg: #ECFEFF;
+  --bento-focus-fg: #115E59;
+
+  /* Ambient canvas glow tokens */
+  --canvas-glow-teal: #14B8A6;
+  --canvas-glow-indigo: #6366F1;
+  --canvas-glow-amber: #F59E0B;
+  --elevation-indigo: #4F46E5;
+
+  /* Motion tokens (animate skill — Emil Kowalski) */
+  --ease-out-ui: cubic-bezier(0.23, 1, 0.32, 1);
+  --duration-press: 120ms;
+  --duration-reveal: 180ms;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  html {
+    @apply font-sans antialiased;
+    overflow-x: clip;
+    scrollbar-color: var(--border) transparent;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    @apply bg-background text-foreground;
+    overflow-x: clip;
+    caret-color: var(--primary);
+  }
+
+  section[id] {
+    scroll-margin-top: 5.5rem;
+  }
+
+  ::selection {
+    background-color: color-mix(in srgb, var(--primary) 20%, transparent);
+    color: var(--foreground);
+  }
+
+  h1,
+  h2 {
+    font-family: var(--font-heading);
+    letter-spacing: -0.02em;
+    text-wrap: balance;
+  }
+
+  a {
+    text-underline-offset: 4px;
+  }
+
+  button,
+  a {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+/* Vibrant luminous backdrop for centered StudyLens auth screens */
+.auth-canvas {
+  background-color: var(--background);
+  background-image:
+    radial-gradient(
+      620px circle at 12% 14%,
+      color-mix(in srgb, var(--canvas-glow-teal) 24%, transparent),
+      transparent 62%
+    ),
+    radial-gradient(
+      580px circle at 88% 18%,
+      color-mix(in srgb, var(--canvas-glow-indigo) 20%, transparent),
+      transparent 60%
+    ),
+    radial-gradient(
+      560px circle at 50% 94%,
+      color-mix(in srgb, var(--canvas-glow-amber) 22%, transparent),
+      transparent 62%
+    );
+}
+
+.auth-card-elevation {
+  box-shadow:
+    0 24px 48px -16px color-mix(in srgb, var(--primary) 14%, transparent),
+    0 8px 20px -8px color-mix(in srgb, var(--elevation-indigo) 10%, transparent);
+}
+
+/* Bento Study Hub surfaces & hover lift */
+.bento-hero-surface {
+  background-color: var(--bento-hero-start);
+  background-image: linear-gradient(
+    135deg,
+    var(--bento-hero-start) 0%,
+    var(--bento-hero-end) 100%
+  );
+}
+
+.bento-tile-hover {
+  transition: transform var(--duration-reveal) var(--ease-out-ui);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .bento-tile-hover:hover {
+    transform: translateY(-2px);
+  }
+}
+
+/* Purposeful motion utilities (GPU-only transform + opacity) */
+.auth-view-enter {
+  opacity: 1;
+  transform: translateY(0);
+  transition:
+    opacity var(--duration-reveal) var(--ease-out-ui),
+    transform var(--duration-reveal) var(--ease-out-ui);
+}
+
+@starting-style {
+  .auth-view-enter {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+.auth-alert-enter {
+  opacity: 1;
+  transform: translateY(0);
+  transition:
+    opacity var(--duration-reveal) var(--ease-out-ui),
+    transform var(--duration-reveal) var(--ease-out-ui);
+}
+
+@starting-style {
+  .auth-alert-enter {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+.auth-pressable {
+  transition:
+    transform var(--duration-press) var(--ease-out-ui),
+    background-color var(--duration-press) ease,
+    border-color var(--duration-press) ease;
+}
+
+.auth-pressable:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+@media (hover: none) {
+  .auth-pressable:hover {
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .auth-view-enter,
+  .auth-alert-enter,
+  .auth-pressable,
+  .bento-tile-hover {
+    transition: none;
+    transform: none;
+  }
+}

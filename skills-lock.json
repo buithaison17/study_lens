@@ -1,0 +1,26 @@
+{
+  "skills": {
+    "graphify": {
+      "commit": "05849b4d4fca94a4cba8b70501346720246106ed",
+      "computedHash": "76c7a969efced9542292190866927f4a06b9f463d4495faae8e369b932713ec8",
+      "skillPath": "graphify/skill.md",
+      "source": "Graphify-Labs/graphify",
+      "sourceType": "github"
+    },
+    "openai-docs": {
+      "commit": "49f948faa9258a0c61caceaf225e179651397431",
+      "computedHash": "836d1fec6c7c5460feb082fd9c86725cbe10486e009e1a3e9e8ebf877a33edd5",
+      "skillPath": "skills/.curated/openai-docs/SKILL.md",
+      "source": "openai/skills",
+      "sourceType": "github"
+    },
+    "using-superpowers": {
+      "commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
+      "computedHash": "cf497421f1f453fe906ddaf2191ac3bd5c8c9400a8e25c4f82bfabde1127523c",
+      "skillPath": "skills/using-superpowers/SKILL.md",
+      "source": "obra/superpowers",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
