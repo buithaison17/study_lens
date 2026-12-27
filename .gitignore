@@ -2,6 +2,8 @@
 node_modules/
 dist/
 *.local
+backend/.gradle/
+backend/build/
 
 # Environment secrets
 .env

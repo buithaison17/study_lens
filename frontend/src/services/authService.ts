@@ -1,3 +1,5 @@
+import { ApiClientError, apiClient, tokenStorage } from '@/lib/apiClient'
+
 export interface AuthUser {
   id: string
   fullName: string
@@ -16,52 +18,56 @@ export interface RegisterPayload {
   password: string
 }
 
+export interface ResetPasswordPayload {
+  token: string
+  newPassword: string
+}
+
+interface AuthResponseDto {
+  accessToken: string
+  refreshToken: string
+  tokenType: string
+  expiresIn: number
+  user: AuthUser
+}
+
+export type AuthErrorCode =
+  | 'INVALID_CREDENTIALS'
+  | 'EMAIL_ALREADY_EXISTS'
+  | 'OAUTH_FAILED'
+  | 'INVALID_TOKEN'
+  | 'TOKEN_EXPIRED'
+  | 'VALIDATION_ERROR'
+  | 'NETWORK_ERROR'
+
+const KNOWN_CODES = new Set<AuthErrorCode>([
+  'INVALID_CREDENTIALS',
+  'EMAIL_ALREADY_EXISTS',
+  'OAUTH_FAILED',
+  'INVALID_TOKEN',
+  'TOKEN_EXPIRED',
+  'VALIDATION_ERROR',
+  'NETWORK_ERROR',
+])
+
 export class AuthServiceError extends Error {
-  readonly code:
-    | 'INVALID_CREDENTIALS'
-    | 'EMAIL_ALREADY_EXISTS'
-    | 'OAUTH_FAILED'
-    | 'NETWORK_ERROR'
+  readonly code: AuthErrorCode
+  readonly fieldErrors?: Record<string, string>
 
   constructor(
-    code:
-      | 'INVALID_CREDENTIALS'
-      | 'EMAIL_ALREADY_EXISTS'
-      | 'OAUTH_FAILED'
-      | 'NETWORK_ERROR',
+    code: AuthErrorCode,
     message: string,
+    fieldErrors?: Record<string, string>,
   ) {
     super(message)
     this.name = 'AuthServiceError'
     this.code = code
+    this.fieldErrors = fieldErrors
   }
 }
 
 const SESSION_KEY = 'studylens_auth_user'
-const USERS_KEY = 'studylens_mock_users'
-
-interface StoredAccount extends AuthUser {
-  password?: string
-}
-
-function readStoredUsers(): StoredAccount[] {
-  try {
-    const raw = localStorage.getItem(USERS_KEY)
-    if (!raw) return []
-    const parsed = JSON.parse(raw)
-    return Array.isArray(parsed) ? parsed : []
-  } catch {
-    return []
-  }
-}
-
-function writeStoredUsers(users: StoredAccount[]): void {
-  try {
-    localStorage.setItem(USERS_KEY, JSON.stringify(users))
-  } catch {
-    // Ignore storage quota errors in mock mode
-  }
-}
+const PUBLIC_CONFIG = { skipAuth: true } as Record<string, unknown>
 
 function saveSession(user: AuthUser): void {
   try {
@@ -71,118 +77,139 @@ function saveSession(user: AuthUser): void {
   }
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
+function persistAuth(dto: AuthResponseDto): AuthUser {
+  tokenStorage.saveTokens(dto.accessToken, dto.refreshToken)
+  saveSession(dto.user)
+  return dto.user
+}
+
+function wrapError(error: unknown): never {
+  if (error instanceof AuthServiceError) throw error
+  if (error instanceof ApiClientError) {
+    const code = KNOWN_CODES.has(error.code as AuthErrorCode)
+      ? (error.code as AuthErrorCode)
+      : 'NETWORK_ERROR'
+    throw new AuthServiceError(code, error.message, error.fieldErrors)
+  }
+  throw new AuthServiceError(
+    'NETWORK_ERROR',
+    'Không thể kết nối tới máy chủ StudyLens. Vui lòng thử lại sau.',
+  )
 }
 
 export const authService = {
   getCurrentUser(): AuthUser | null {
     try {
       const raw = localStorage.getItem(SESSION_KEY)
-      if (!raw) return null
-      return JSON.parse(raw) as AuthUser
+      return raw ? (JSON.parse(raw) as AuthUser) : null
     } catch {
       return null
     }
   },
 
-  logout(): void {
+  getAccessToken(): string | null {
+    return tokenStorage.getAccessToken()
+  },
+
+  async verifySession(): Promise<AuthUser | null> {
+    const hasSessionHint = Boolean(
+      tokenStorage.getAccessToken() ||
+        tokenStorage.getRefreshToken() ||
+        this.getCurrentUser(),
+    )
+    if (!hasSessionHint) return null
+
     try {
-      localStorage.removeItem(SESSION_KEY)
-    } catch {
-      // Ignore storage errors
+      const { data } = await apiClient.get<AuthUser>('/api/v1/auth/me')
+      saveSession(data)
+      return data
+    } catch (error) {
+      if (error instanceof ApiClientError && error.status === 401) {
+        tokenStorage.clearAll()
+        return null
+      }
+      return this.getCurrentUser()
     }
+  },
+
+  logout(): void {
+    const refreshToken = tokenStorage.getRefreshToken()
+    tokenStorage.clearAll()
+    void apiClient
+      .post('/api/v1/auth/logout', refreshToken ? { refreshToken } : {}, PUBLIC_CONFIG)
+      .catch(() => {})
   },
 
   async loginWithEmail(payload: LoginPayload): Promise<AuthUser> {
-    await delay(550)
-    const normalizedEmail = payload.email.trim().toLowerCase()
-
-    // Demo trigger for testing invalid credential feedback
-    if (normalizedEmail === 'loi@studylens.vn') {
-      throw new AuthServiceError(
-        'INVALID_CREDENTIALS',
-        'Email hoặc mật khẩu chưa chính xác. Vui lòng kiểm tra lại hoặc đặt lại mật khẩu.',
+    try {
+      const { data } = await apiClient.post<AuthResponseDto>(
+        '/api/v1/auth/login',
+        { email: payload.email.trim(), password: payload.password },
+        PUBLIC_CONFIG,
       )
+      return persistAuth(data)
+    } catch (error) {
+      wrapError(error)
     }
-
-    const users = readStoredUsers()
-    const matched = users.find((u) => u.email.toLowerCase() === normalizedEmail)
-
-    if (matched) {
-      if (matched.password && matched.password !== payload.password) {
-        throw new AuthServiceError(
-          'INVALID_CREDENTIALS',
-          'Email hoặc mật khẩu chưa chính xác. Vui lòng kiểm tra lại hoặc đặt lại mật khẩu.',
-        )
-      }
-      const sessionUser: AuthUser = {
-        id: matched.id,
-        fullName: matched.fullName,
-        email: matched.email,
-        provider: matched.provider,
-      }
-      saveSession(sessionUser)
-      return sessionUser
-    }
-
-    // In mock mode, allow immediate login with any valid email/password so reviewers can test end-to-end
-    const inferredName = normalizedEmail.split('@')[0] || 'Bạn học'
-    const user: AuthUser = {
-      id: `user_${Date.now()}`,
-      fullName: inferredName.charAt(0).toUpperCase() + inferredName.slice(1),
-      email: normalizedEmail,
-      provider: 'email',
-    }
-    saveSession(user)
-    return user
   },
 
   async registerWithEmail(payload: RegisterPayload): Promise<AuthUser> {
-    await delay(650)
-    const normalizedEmail = payload.email.trim().toLowerCase()
+    try {
+      const { data } = await apiClient.post<AuthResponseDto>(
+        '/api/v1/auth/register',
+        {
+          fullName: payload.fullName.trim(),
+          email: payload.email.trim(),
+          password: payload.password,
+        },
+        PUBLIC_CONFIG,
+      )
+      return persistAuth(data)
+    } catch (error) {
+      wrapError(error)
+    }
+  },
 
-    const users = readStoredUsers()
-    const exists = users.some((u) => u.email.toLowerCase() === normalizedEmail)
-    if (exists) {
+  async loginWithGoogle(idToken?: string): Promise<AuthUser> {
+    if (!idToken) {
       throw new AuthServiceError(
-        'EMAIL_ALREADY_EXISTS',
-        'Email này đã được đăng ký tài khoản StudyLens. Hãy đăng nhập hoặc dùng email khác.',
+        'OAUTH_FAILED',
+        'Đăng nhập Google chưa được cấu hình (thiếu VITE_GOOGLE_CLIENT_ID). Vui lòng đăng nhập bằng email.',
       )
     }
-
-    const newAccount: StoredAccount = {
-      id: `user_${Date.now()}`,
-      fullName: payload.fullName.trim(),
-      email: normalizedEmail,
-      provider: 'email',
-      password: payload.password,
+    try {
+      const { data } = await apiClient.post<AuthResponseDto>(
+        '/api/v1/auth/google',
+        { idToken },
+        PUBLIC_CONFIG,
+      )
+      return persistAuth(data)
+    } catch (error) {
+      wrapError(error)
     }
-    writeStoredUsers([...users, newAccount])
-
-    const sessionUser: AuthUser = {
-      id: newAccount.id,
-      fullName: newAccount.fullName,
-      email: newAccount.email,
-      provider: 'email',
-    }
-    saveSession(sessionUser)
-    return sessionUser
   },
 
-  async loginWithGoogle(): Promise<AuthUser> {
-    await delay(600)
-    const user: AuthUser = {
-      id: 'google_demo_user',
-      fullName: 'Minh Anh Nguyễn',
-      email: 'minhanh.study@gmail.com',
-      provider: 'google',
+  async requestPasswordReset(email: string): Promise<void> {
+    try {
+      await apiClient.post(
+        '/api/v1/auth/forgot-password',
+        { email: email.trim() },
+        PUBLIC_CONFIG,
+      )
+    } catch (error) {
+      wrapError(error)
     }
-    saveSession(user)
-    return user
   },
 
-  async requestPasswordReset(_email: string): Promise<void> {
-    await delay(550)
+  async resetPassword(payload: ResetPasswordPayload): Promise<void> {
+    try {
+      await apiClient.post(
+        '/api/v1/auth/reset-password',
+        { token: payload.token.trim(), newPassword: payload.newPassword },
+        PUBLIC_CONFIG,
+      )
+    } catch (error) {
+      wrapError(error)
+    }
   },
 }

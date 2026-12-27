@@ -1,8 +1,4 @@
-export interface FieldErrors {
-  fullName?: string
-  email?: string
-  password?: string
-}
+import { z } from 'zod'
 
 export interface PasswordRuleStatus {
   id: string
@@ -10,32 +6,60 @@ export interface PasswordRuleStatus {
   passed: boolean
 }
 
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+const emailField = z
+  .string()
+  .trim()
+  .min(1, 'Vui lòng nhập địa chỉ email.')
+  .pipe(
+    z.email('Địa chỉ email chưa đúng định dạng (ví dụ: ten@studylens.vn).'),
+  )
 
-export function validateEmail(email: string): string | undefined {
-  const trimmed = email.trim()
-  if (!trimmed) {
-    return 'Vui lòng nhập địa chỉ email.'
-  }
-  if (!EMAIL_PATTERN.test(trimmed)) {
-    return 'Địa chỉ email chưa đúng định dạng (ví dụ: ten@studylens.vn).'
-  }
-  return undefined
-}
+const strongPasswordField = z
+  .string()
+  .min(1, 'Vui lòng nhập mật khẩu.')
+  .min(8, 'Mật khẩu chưa đạt yêu cầu: ít nhất 8 ký tự.')
+  .refine(
+    (val) => /[A-Za-zÀ-ỹ]/.test(val) && /\d/.test(val),
+    'Mật khẩu chưa đạt yêu cầu: có cả chữ cái và chữ số.',
+  )
 
-export function validateLoginForm(values: {
-  email: string
-  password: string
-}): FieldErrors {
-  const errors: FieldErrors = {}
-  const emailError = validateEmail(values.email)
-  if (emailError) errors.email = emailError
+export const loginSchema = z.object({
+  email: emailField,
+  password: z.string().min(1, 'Vui lòng nhập mật khẩu.'),
+})
 
-  if (!values.password) {
-    errors.password = 'Vui lòng nhập mật khẩu.'
-  }
-  return errors
-}
+export const registerSchema = z.object({
+  fullName: z
+    .string()
+    .trim()
+    .min(1, 'Vui lòng nhập họ và tên của bạn.')
+    .min(2, 'Họ và tên cần có ít nhất 2 ký tự.'),
+  email: emailField,
+  password: strongPasswordField,
+})
+
+export const forgotPasswordSchema = z.object({
+  email: emailField,
+})
+
+export const resetPasswordSchema = z
+  .object({
+    token: z
+      .string()
+      .trim()
+      .min(1, 'Vui lòng nhập hoặc mở liên kết có mã đặt lại mật khẩu.'),
+    newPassword: strongPasswordField,
+    confirmPassword: z.string().min(1, 'Vui lòng nhập lại mật khẩu mới.'),
+  })
+  .refine((data) => data.confirmPassword === data.newPassword, {
+    path: ['confirmPassword'],
+    message: 'Mật khẩu xác nhận chưa trùng khớp.',
+  })
+
+export type LoginFormValues = z.infer<typeof loginSchema>
+export type RegisterFormValues = z.infer<typeof registerSchema>
+export type ForgotPasswordFormValues = z.infer<typeof forgotPasswordSchema>
+export type ResetPasswordFormValues = z.infer<typeof resetPasswordSchema>
 
 export function getPasswordRules(password: string): PasswordRuleStatus[] {
   return [
@@ -50,36 +74,4 @@ export function getPasswordRules(password: string): PasswordRuleStatus[] {
       passed: /[A-Za-zÀ-ỹ]/.test(password) && /\d/.test(password),
     },
   ]
-}
-
-export function validateRegisterForm(values: {
-  fullName: string
-  email: string
-  password: string
-}): FieldErrors {
-  const errors: FieldErrors = {}
-
-  if (!values.fullName.trim()) {
-    errors.fullName = 'Vui lòng nhập họ và tên của bạn.'
-  } else if (values.fullName.trim().length < 2) {
-    errors.fullName = 'Họ và tên cần có ít nhất 2 ký tự.'
-  }
-
-  const emailError = validateEmail(values.email)
-  if (emailError) errors.email = emailError
-
-  if (!values.password) {
-    errors.password = 'Vui lòng tạo mật khẩu cho tài khoản.'
-  } else {
-    const failedRule = getPasswordRules(values.password).find((r) => !r.passed)
-    if (failedRule) {
-      errors.password = `Mật khẩu chưa đạt yêu cầu: ${failedRule.label.toLowerCase()}.`
-    }
-  }
-
-  return errors
-}
-
-export function hasFieldErrors(errors: FieldErrors): boolean {
-  return Boolean(errors.fullName || errors.email || errors.password)
 }

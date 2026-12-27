@@ -1,6 +1,8 @@
-import { useRef, useState, type FormEvent } from 'react'
+import { useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { AlertCircleIcon, CheckIcon, CircleIcon } from 'lucide-react'
+import { Controller, useForm, useWatch } from 'react-hook-form'
+import { zodResolver } from '@hookform/resolvers/zod'
+import { AlertCircleIcon } from 'lucide-react'
 import { AuthLayout } from '@/components/auth/AuthLayout'
 import {
   FormErrorSummary,
@@ -8,6 +10,7 @@ import {
 } from '@/components/auth/FormErrorSummary'
 import { GoogleAuthButton } from '@/components/auth/GoogleAuthButton'
 import { PasswordInput } from '@/components/auth/PasswordInput'
+import { PasswordRulesList } from '@/components/auth/PasswordRulesList'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
@@ -19,77 +22,76 @@ import {
 import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
 import { Spinner } from '@/components/ui/spinner'
-import {
-  getPasswordRules,
-  hasFieldErrors,
-  validateRegisterForm,
-  type FieldErrors,
-} from '@/lib/authValidation'
-import { authService, AuthServiceError } from '@/services/authService'
+import { registerSchema, type RegisterFormValues } from '@/lib/authValidation'
+import { AuthServiceError } from '@/services/authService'
+import { useAuthStore } from '@/stores/useAuthStore'
 
 export function RegisterPage() {
   const navigate = useNavigate()
+  const registerWithEmail = useAuthStore((s) => s.registerWithEmail)
+  const loginWithGoogle = useAuthStore((s) => s.loginWithGoogle)
   const errorSummaryRef = useRef<HTMLDivElement>(null)
 
-  const [fullName, setFullName] = useState('')
-  const [email, setEmail] = useState('')
-  const [password, setPassword] = useState('')
-  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
   const [serverError, setServerError] = useState<string | null>(null)
-  const [isSubmitting, setIsSubmitting] = useState(false)
   const [isGoogleLoading, setIsGoogleLoading] = useState(false)
 
+  const {
+    register,
+    control,
+    handleSubmit,
+    clearErrors,
+    formState: { errors, isSubmitting },
+  } = useForm<RegisterFormValues>({
+    resolver: zodResolver(registerSchema),
+    defaultValues: { fullName: '', email: '', password: '' },
+  })
+
+  const passwordValue = useWatch({ control, name: 'password', defaultValue: '' })
   const isBusy = isSubmitting || isGoogleLoading
-  const passwordRules = getPasswordRules(password)
 
   const summaryItems: ErrorSummaryItem[] = [
-    ...(fieldErrors.fullName
-      ? [{ fieldId: 'register-name', message: fieldErrors.fullName }]
+    ...(errors.fullName?.message
+      ? [{ fieldId: 'register-name', message: errors.fullName.message }]
       : []),
-    ...(fieldErrors.email
-      ? [{ fieldId: 'register-email', message: fieldErrors.email }]
+    ...(errors.email?.message
+      ? [{ fieldId: 'register-email', message: errors.email.message }]
       : []),
-    ...(fieldErrors.password
-      ? [{ fieldId: 'register-password', message: fieldErrors.password }]
+    ...(errors.password?.message
+      ? [{ fieldId: 'register-password', message: errors.password.message }]
       : []),
   ]
 
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
+  async function onValid(values: RegisterFormValues) {
     setServerError(null)
-
-    const errors = validateRegisterForm({ fullName, email, password })
-    setFieldErrors(errors)
-
-    if (hasFieldErrors(errors)) {
-      requestAnimationFrame(() => errorSummaryRef.current?.focus())
-      return
-    }
-
-    setIsSubmitting(true)
     try {
-      await authService.registerWithEmail({ fullName, email, password })
+      await registerWithEmail(values)
       navigate('/', { replace: true })
     } catch (error) {
-      if (error instanceof AuthServiceError) {
-        setServerError(error.message)
-      } else {
-        setServerError('Không thể tạo tài khoản lúc này. Vui lòng thử lại sau.')
-      }
-    } finally {
-      setIsSubmitting(false)
+      setServerError(
+        error instanceof AuthServiceError
+          ? error.message
+          : 'Không thể tạo tài khoản lúc này. Vui lòng thử lại sau.',
+      )
     }
+  }
+
+  function onInvalid() {
+    requestAnimationFrame(() => errorSummaryRef.current?.focus())
   }
 
   async function handleGoogleRegister() {
     setServerError(null)
-    setFieldErrors({})
+    clearErrors()
     setIsGoogleLoading(true)
     try {
-      await authService.loginWithGoogle()
+      await loginWithGoogle()
       navigate('/', { replace: true })
-    } catch {
-      setServerError('Kết nối với Google chưa thành công. Vui lòng thử lại.')
+    } catch (error) {
+      setServerError(
+        error instanceof AuthServiceError
+          ? error.message
+          : 'Kết nối với Google chưa thành công. Vui lòng thử lại.',
+      )
     } finally {
       setIsGoogleLoading(false)
     }
@@ -142,118 +144,89 @@ export function RegisterPage() {
           </div>
         ) : null}
 
-        <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-5">
+        <form
+          onSubmit={(event) => void handleSubmit(onValid, onInvalid)(event)}
+          noValidate
+          className="flex flex-col gap-5"
+        >
           <FieldGroup className="gap-4">
-            <Field data-invalid={Boolean(fieldErrors.fullName) || undefined}>
+            <Field data-invalid={Boolean(errors.fullName) || undefined}>
               <FieldLabel htmlFor="register-name">Họ và tên</FieldLabel>
               <Input
                 id="register-name"
-                name="fullName"
                 type="text"
                 autoComplete="name"
                 placeholder="Nguyễn Minh Anh…"
-                value={fullName}
                 disabled={isBusy}
-                aria-invalid={Boolean(fieldErrors.fullName) || undefined}
+                aria-invalid={Boolean(errors.fullName) || undefined}
                 aria-describedby={
-                  fieldErrors.fullName ? 'register-name-error' : undefined
+                  errors.fullName ? 'register-name-error' : undefined
                 }
                 className="h-11 bg-card px-3 text-base sm:text-sm"
-                onChange={(e) => {
-                  setFullName(e.target.value)
-                  if (fieldErrors.fullName) {
-                    setFieldErrors((prev) => ({ ...prev, fullName: undefined }))
-                  }
-                }}
+                {...register('fullName')}
               />
-              {fieldErrors.fullName ? (
+              {errors.fullName?.message ? (
                 <FieldError id="register-name-error">
-                  {fieldErrors.fullName}
+                  {errors.fullName.message}
                 </FieldError>
               ) : null}
             </Field>
 
-            <Field data-invalid={Boolean(fieldErrors.email) || undefined}>
+            <Field data-invalid={Boolean(errors.email) || undefined}>
               <FieldLabel htmlFor="register-email">Email</FieldLabel>
               <Input
                 id="register-email"
-                name="email"
                 type="email"
                 autoComplete="email"
                 spellCheck={false}
                 placeholder="banhoc@truong.edu.vn…"
-                value={email}
                 disabled={isBusy}
-                aria-invalid={Boolean(fieldErrors.email) || undefined}
+                aria-invalid={Boolean(errors.email) || undefined}
                 aria-describedby={
-                  fieldErrors.email ? 'register-email-error' : undefined
+                  errors.email ? 'register-email-error' : undefined
                 }
                 className="h-11 bg-card px-3 text-base sm:text-sm"
-                onChange={(e) => {
-                  setEmail(e.target.value)
-                  if (fieldErrors.email) {
-                    setFieldErrors((prev) => ({ ...prev, email: undefined }))
-                  }
-                }}
+                {...register('email')}
               />
-              {fieldErrors.email ? (
+              {errors.email?.message ? (
                 <FieldError id="register-email-error">
-                  {fieldErrors.email}
+                  {errors.email.message}
                 </FieldError>
               ) : null}
             </Field>
 
-            <Field data-invalid={Boolean(fieldErrors.password) || undefined}>
+            <Field data-invalid={Boolean(errors.password) || undefined}>
               <FieldLabel htmlFor="register-password">Mật khẩu</FieldLabel>
-              <PasswordInput
-                id="register-password"
+              <Controller
+                control={control}
                 name="password"
-                value={password}
-                autoComplete="new-password"
-                placeholder="Tạo mật khẩu dễ nhớ nhưng an toàn…"
-                invalid={Boolean(fieldErrors.password)}
-                disabled={isBusy}
-                describedBy={
-                  fieldErrors.password
-                    ? 'register-password-error register-password-rules'
-                    : 'register-password-rules'
-                }
-                onChange={(value) => {
-                  setPassword(value)
-                  if (fieldErrors.password) {
-                    setFieldErrors((prev) => ({ ...prev, password: undefined }))
-                  }
-                }}
+                render={({ field }) => (
+                  <PasswordInput
+                    id="register-password"
+                    name={field.name}
+                    value={field.value}
+                    autoComplete="new-password"
+                    placeholder="Tạo mật khẩu dễ nhớ nhưng an toàn…"
+                    invalid={Boolean(errors.password)}
+                    disabled={isBusy}
+                    describedBy={
+                      errors.password
+                        ? 'register-password-error register-password-rules'
+                        : 'register-password-rules'
+                    }
+                    onChange={field.onChange}
+                  />
+                )}
               />
-              {fieldErrors.password ? (
+              {errors.password?.message ? (
                 <FieldError id="register-password-error">
-                  {fieldErrors.password}
+                  {errors.password.message}
                 </FieldError>
               ) : null}
-
-              <ul
+              <PasswordRulesList
                 id="register-password-rules"
-                aria-label="Yêu cầu mật khẩu"
-                className="flex flex-wrap gap-x-4 gap-y-1.5 pt-1 text-xs"
-              >
-                {passwordRules.map((rule) => (
-                  <li
-                    key={rule.id}
-                    className={
-                      rule.passed
-                        ? 'inline-flex items-center gap-1.5 font-medium text-primary'
-                        : 'inline-flex items-center gap-1.5 text-muted-foreground'
-                    }
-                  >
-                    {rule.passed ? (
-                      <CheckIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                    ) : (
-                      <CircleIcon className="size-3 shrink-0" aria-hidden="true" />
-                    )}
-                    <span>{rule.label}</span>
-                  </li>
-                ))}
-              </ul>
+                password={passwordValue}
+              />
             </Field>
           </FieldGroup>
 

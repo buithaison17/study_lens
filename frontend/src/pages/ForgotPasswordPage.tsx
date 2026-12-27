@@ -1,6 +1,8 @@
-import { useRef, useState, type FormEvent } from 'react'
+import { useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ArrowLeftIcon, CheckCircle2Icon } from 'lucide-react'
+import { useForm } from 'react-hook-form'
+import { zodResolver } from '@hookform/resolvers/zod'
+import { AlertCircleIcon, ArrowLeftIcon, CheckCircle2Icon } from 'lucide-react'
 import { AuthLayout } from '@/components/auth/AuthLayout'
 import { FormErrorSummary } from '@/components/auth/FormErrorSummary'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -13,33 +15,43 @@ import {
 } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
-import { validateEmail } from '@/lib/authValidation'
-import { authService } from '@/services/authService'
+import {
+  forgotPasswordSchema,
+  type ForgotPasswordFormValues,
+} from '@/lib/authValidation'
+import { authService, AuthServiceError } from '@/services/authService'
 
 export function ForgotPasswordPage() {
   const errorSummaryRef = useRef<HTMLDivElement>(null)
-  const [email, setEmail] = useState('')
-  const [emailError, setEmailError] = useState<string | undefined>(undefined)
-  const [isSubmitting, setIsSubmitting] = useState(false)
-  const [isSent, setIsSent] = useState(false)
+  const [serverError, setServerError] = useState<string | null>(null)
+  const [sentEmail, setSentEmail] = useState<string | null>(null)
 
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const error = validateEmail(email)
-    setEmailError(error)
+  const {
+    register,
+    handleSubmit,
+    clearErrors,
+    formState: { errors, isSubmitting },
+  } = useForm<ForgotPasswordFormValues>({
+    resolver: zodResolver(forgotPasswordSchema),
+    defaultValues: { email: '' },
+  })
 
-    if (error) {
-      requestAnimationFrame(() => errorSummaryRef.current?.focus())
-      return
-    }
-
-    setIsSubmitting(true)
+  async function onValid({ email }: ForgotPasswordFormValues) {
+    setServerError(null)
     try {
       await authService.requestPasswordReset(email)
-      setIsSent(true)
-    } finally {
-      setIsSubmitting(false)
+      setSentEmail(email)
+    } catch (err) {
+      setServerError(
+        err instanceof AuthServiceError
+          ? err.message
+          : 'Không thể gửi yêu cầu lúc này. Vui lòng thử lại sau.',
+      )
     }
+  }
+
+  function onInvalid() {
+    requestAnimationFrame(() => errorSummaryRef.current?.focus())
   }
 
   return (
@@ -56,15 +68,15 @@ export function ForgotPasswordPage() {
         </Link>
       }
     >
-      {isSent ? (
+      {sentEmail ? (
         <div className="auth-alert-enter flex flex-col gap-5">
           <Alert className="border-primary/30 bg-secondary text-secondary-foreground">
             <CheckCircle2Icon aria-hidden="true" />
             <AlertTitle>Đã gửi hướng dẫn đặt lại mật khẩu</AlertTitle>
             <AlertDescription className="text-secondary-foreground/90">
-              Nếu địa chỉ <span className="font-medium">{email.trim()}</span> tồn tại
-              trong hệ thống, bạn sẽ nhận được liên kết đặt lại mật khẩu trong ít phút.
-              Hãy kiểm tra cả hộp thư rác nếu chưa thấy.
+              Nếu địa chỉ <span className="font-medium">{sentEmail}</span> tồn
+              tại trong hệ thống, bạn sẽ nhận được liên kết đặt lại mật khẩu
+              trong ít phút. Hãy kiểm tra cả hộp thư rác nếu chưa thấy.
             </AlertDescription>
           </Alert>
 
@@ -74,46 +86,62 @@ export function ForgotPasswordPage() {
             size="lg"
             className="auth-pressable h-11 w-full bg-card"
             onClick={() => {
-              setIsSent(false)
-              setEmailError(undefined)
+              setSentEmail(null)
+              clearErrors()
             }}
           >
             Gửi lại với email khác
           </Button>
         </div>
       ) : (
-        <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-5">
+        <form
+          onSubmit={(event) => void handleSubmit(onValid, onInvalid)(event)}
+          noValidate
+          className="flex flex-col gap-5"
+        >
           <FormErrorSummary
             ref={errorSummaryRef}
             items={
-              emailError
-                ? [{ fieldId: 'forgot-email', message: emailError }]
+              errors.email?.message
+                ? [{ fieldId: 'forgot-email', message: errors.email.message }]
                 : []
             }
           />
 
+          {serverError ? (
+            <div className="auth-alert-enter">
+              <Alert
+                variant="destructive"
+                className="border-destructive/40 bg-destructive/5"
+              >
+                <AlertCircleIcon aria-hidden="true" />
+                <AlertTitle>Chưa thể gửi yêu cầu</AlertTitle>
+                <AlertDescription>{serverError}</AlertDescription>
+              </Alert>
+            </div>
+          ) : null}
+
           <FieldGroup>
-            <Field data-invalid={Boolean(emailError) || undefined}>
+            <Field data-invalid={Boolean(errors.email) || undefined}>
               <FieldLabel htmlFor="forgot-email">Email tài khoản</FieldLabel>
               <Input
                 id="forgot-email"
-                name="email"
                 type="email"
                 autoComplete="email"
                 spellCheck={false}
                 placeholder="banhoc@truong.edu.vn…"
-                value={email}
                 disabled={isSubmitting}
-                aria-invalid={Boolean(emailError) || undefined}
-                aria-describedby={emailError ? 'forgot-email-error' : undefined}
+                aria-invalid={Boolean(errors.email) || undefined}
+                aria-describedby={
+                  errors.email ? 'forgot-email-error' : undefined
+                }
                 className="h-11 bg-card px-3 text-base sm:text-sm"
-                onChange={(e) => {
-                  setEmail(e.target.value)
-                  if (emailError) setEmailError(undefined)
-                }}
+                {...register('email')}
               />
-              {emailError ? (
-                <FieldError id="forgot-email-error">{emailError}</FieldError>
+              {errors.email?.message ? (
+                <FieldError id="forgot-email-error">
+                  {errors.email.message}
+                </FieldError>
               ) : null}
             </Field>
           </FieldGroup>

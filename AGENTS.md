@@ -7,7 +7,7 @@ Tài liệu này định nghĩa quy trình làm việc chuẩn cho AI Agent khi 
 ## 1. Phạm vi Hệ thống StudyLens
 
 - **Frontend (`frontend/`)**: Vite + React 19 + TypeScript + Tailwind CSS v4 + `shadcn/ui` (Base UI `base-nova`) + React Router. Các lớp service chờ nối API thật nằm trong `frontend/src/services/` (`authService.ts`, `studyService.ts`, `libraryService.ts`, `courseAiService.ts`, `studyRoomService.ts`).
-- **Backend (`backend/` hoặc API server khi khởi tạo)**: REST/HTTP API, xác thực (Email/Password + Google OAuth), lưu trữ khóa học/lộ trình/tài liệu/lịch sử Quiz & Tự luận, lớp proxy gọi OpenAI API an toàn, và signaling WebSocket/WebRTC cho phòng **Học cùng tôi**.
+- **Backend (`backend/`)**: Spring Boot 3 + Gradle + Java 17 + MongoDB — REST/HTTP API, xác thực (Email/Password + Google OAuth + JWT/Refresh Token), lưu trữ khóa học/lộ trình/tài liệu/lịch sử Quiz & Tự luận, lớp proxy gọi OpenAI API an toàn, và signaling WebSocket/WebRTC cho phòng **Học cùng tôi**.
 
 ---
 
@@ -28,9 +28,19 @@ Tài liệu này định nghĩa quy trình làm việc chuẩn cho AI Agent khi 
 
 ## 3. Quy trình Phối hợp Chuẩn (3 Luồng Chính)
 
-### Nguyên tắc Mở đầu Bắt buộc (`using-superpowers`)
-- Trước khi thực hiện bất kỳ hành động nào (kể cả đặt câu hỏi làm rõ hay đọc file), rà soát nhanh 8 skill ở bảng trên; nếu có skill áp dụng → đọc `SKILL.md` liên quan và thông báo ngắn `"Using [skill] to [purpose]"`.
-- **Process skill trước, Implementation skill sau** (ví dụ: `impeccable shape` / lên kế hoạch trước khi viết UI; tra `openai-docs` trước khi viết mã tích hợp OpenAI).
+### Cổng Bắt buộc Trước Mọi Code (Áp dụng 100% — Không ngoại lệ)
+
+1. **Luôn luôn sử dụng `using-superpowers`**:
+   - Trước khi thực hiện **bất kỳ hành động nào** (kể cả đặt câu hỏi làm rõ, đọc file, chạy lệnh hay viết code), bắt buộc kiểm tra 8 skill ở bảng trên; nếu có dù chỉ 1% khả năng một skill áp dụng → đọc `SKILL.md` liên quan và thông báo ngắn `"Using [skill] to [purpose]"`.
+   - **Process skill trước, Implementation skill sau** (ví dụ: `using-superpowers` → làm rõ/lên kế hoạch/`impeccable shape`/tra `openai-docs` trước khi viết code).
+2. **Luôn luôn làm rõ các vấn đề trước khi bắt đầu viết hoặc hoàn thiện code**:
+   - **Không bao giờ tự suy diễn và nhảy thẳng vào viết code** khi còn bất kỳ điểm nào chưa rõ về yêu cầu, kiến trúc, dữ liệu hay trải nghiệm.
+   - Trước khi triển khai tính năng mới, thiết kế API/DB, redesign hoặc hoàn thiện module, bắt buộc đặt câu hỏi ngắn gọn để chốt với người dùng các điểm còn mở:
+     - **Phạm vi & Luồng chính**: tính năng gồm những gì, ngoài phạm vi những gì, hành vi mong muốn ở các trạng thái chính.
+     - **Hợp đồng & Kiến trúc (Backend/Full-Stack)**: cấu trúc dữ liệu, endpoint/DTO, cơ chế xác thực & phân quyền, tích hợp bên thứ ba (OAuth, OpenAI, email/SMTP, WebSocket...).
+     - **UI/UX & Edge Cases (Frontend)**: bố cục, tương tác, validation, trạng thái rỗng/đang tải/lỗi.
+   - Khi hỏi, nhóm câu hỏi gọn gàng và **đề xuất sẵn phương án khuyến nghị** (dùng `ask_question` cho lựa chọn nhiều phương án hoặc danh sách ngắn dễ chọn), **chờ người dùng xác nhận/chốt** rồi mới bắt đầu code.
+   - *Ngoại lệ duy nhất*: yêu cầu sửa lỗi nhỏ hoàn toàn tường minh, hoặc người dùng đã duyệt kế hoạch chi tiết và yêu cầu triển khai ngay.
 
 ---
 
@@ -76,7 +86,7 @@ Tài liệu này định nghĩa quy trình làm việc chuẩn cho AI Agent khi 
 ## 4. Quy tắc Giải quyết Xung đột giữa 8 Skill
 
 1. **Yêu cầu trực tiếp của User & `AGENTS.md` > Skill > Hành vi mặc định.**
-2. **Kỷ luật gọi skill (`using-superpowers`)**: Luôn kiểm tra và kích hoạt skill phù hợp trước khi hành động; process skill chạy trước implementation skill.
+2. **Kỷ luật `using-superpowers` & Làm rõ trước khi code**: Luôn kích hoạt `using-superpowers` đầu mỗi tác vụ, chạy process skill trước implementation skill, và **luôn hỏi làm rõ mọi vấn đề còn mở để người dùng chốt trước khi viết/hoàn thiện code**.
 3. **Codebase (`graphify` vs đọc trực tiếp)**: Có `graphify-out/graph.json` thì ưu tiên truy vấn graph cho câu hỏi kiến trúc/nhiều file; không có và phạm vi 1–2 file rõ ràng thì đọc trực tiếp.
 4. **OpenAI API & Model (`openai-docs` vs trí nhớ)**: **`openai-docs` thắng tuyệt đối** cho mọi quyết định về model OpenAI, endpoint, Responses/Agents SDK, Structured Outputs và Codex.
 5. **Design System (`DESIGN.md` vs `ui-ux-pro-max`)**: `ui-ux-pro-max` là nguồn tra cứu; `DESIGN.md` (`impeccable`) là nguồn sự thật cuối cùng.
@@ -100,6 +110,10 @@ Tài liệu này định nghĩa quy trình làm việc chuẩn cho AI Agent khi 
 ---
 
 ## 6. Checklist Tối thiểu trước khi Bàn giao
+
+### Quy trình Mở đầu (Mọi tác vụ)
+- [ ] Đã kích hoạt **`using-superpowers`** và đọc `SKILL.md` của mọi skill liên quan trước khi hành động.
+- [ ] Đã đặt câu hỏi làm rõ mọi điểm còn mở (phạm vi, kiến trúc/contract, edge cases) và được người dùng xác nhận trước khi viết/hoàn thiện code.
 
 ### Backend (khi có thay đổi phía server/API/AI)
 - [ ] Hợp đồng dữ liệu khớp với `frontend/src/services/`, có validate input và xử lý lỗi rõ ràng.
