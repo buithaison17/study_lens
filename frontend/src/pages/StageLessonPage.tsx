@@ -33,6 +33,8 @@ import {
 import { Spinner } from '@/components/ui/spinner'
 import { ApiClientError } from '@/lib/apiClient'
 import {
+  cleanLessonTitle,
+  cleanStageTitle,
   getStageLessons,
   studyService,
   type LessonMastery,
@@ -317,7 +319,8 @@ export function StageLessonPage() {
             <header className="flex flex-col gap-3">
               <div className="flex flex-wrap items-center gap-2">
                 <Badge className="bg-pillar-roadmap-bg text-pillar-roadmap-fg hover:bg-pillar-roadmap-bg tabular-nums">
-                  Chặng {String(stageIndex + 1).padStart(2, '0')} — {stage.title}
+                  Chặng {String(stageIndex + 1).padStart(2, '0')} —{' '}
+                  {cleanStageTitle(stage.title)}
                 </Badge>
                 <span className="inline-flex items-center gap-1 text-xs text-muted-foreground tabular-nums">
                   <ClockIcon className="size-3.5" aria-hidden="true" />
@@ -326,7 +329,7 @@ export function StageLessonPage() {
               </div>
 
               <h1 className="text-3xl font-semibold leading-tight text-foreground sm:text-4xl">
-                {activeLesson.title}
+                {cleanLessonTitle(activeLesson.title)}
               </h1>
             </header>
 

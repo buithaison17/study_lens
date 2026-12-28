@@ -1,5 +1,20 @@
-import { apiClient } from '@/lib/apiClient'
+import {
+  ApiClientError,
+  apiClient,
+  getApiBaseUrl,
+  refreshSessionTokens,
+  tokenStorage,
+  type BackendApiErrorPayload,
+} from '@/lib/apiClient'
 import type { StudySubject } from '@/services/studyService'
+
+export interface RoadmapProgressEvent {
+  percent: number
+  phase: string
+  message: string
+  completedSteps: number
+  totalSteps: number
+}
 
 export type QuizDifficulty = 'basic' | 'medium' | 'advanced'
 export type EssayPromptStyle = 'analysis' | 'compare' | 'case'
@@ -49,6 +64,131 @@ export const courseAiService = {
       replaceExisting: input.replaceExisting ?? true,
     })
     return data
+  },
+
+  async generateRoadmapStream(
+    input: {
+      courseId: string
+      syllabusText?: string
+      replaceExisting?: boolean
+    },
+    onProgress?: (event: RoadmapProgressEvent) => void,
+  ): Promise<{ course: StudySubject; summary: string }> {
+    const url = `${getApiBaseUrl()}/api/v1/courses/${encodeURIComponent(input.courseId)}/ai/roadmap/stream`
+    const body = JSON.stringify({
+      syllabusText: input.syllabusText,
+      replaceExisting: input.replaceExisting ?? true,
+    })
+
+    const sendRequest = () => {
+      const token = tokenStorage.getAccessToken()
+      return fetch(url, {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body,
+      })
+    }
+
+    let response = await sendRequest()
+    if (response.status === 401) {
+      const refreshed = await refreshSessionTokens()
+      if (refreshed) {
+        response = await sendRequest()
+      }
+    }
+
+    if (!response.ok) {
+      let errPayload: BackendApiErrorPayload | null = null
+      try {
+        errPayload = (await response.json()) as BackendApiErrorPayload
+      } catch {
+        errPayload = null
+      }
+      throw new ApiClientError(
+        response.status,
+        errPayload?.code || 'AI_UPSTREAM_ERROR',
+        errPayload?.message || 'Không thể tạo lộ trình bằng AI lúc này.',
+        errPayload?.fieldErrors,
+      )
+    }
+
+    if (!response.body) {
+      return this.generateRoadmap(input)
+    }
+
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder('utf-8')
+    let buffer = ''
+    let finalResult: { course: StudySubject; summary: string } | null = null
+
+    const processFrame = (frame: string) => {
+      const lines = frame.split(/\r?\n/)
+      let eventName = 'message'
+      const dataLines: string[] = []
+      for (const line of lines) {
+        if (line.startsWith('event:')) {
+          eventName = line.slice(6).trim()
+        } else if (line.startsWith('data:')) {
+          dataLines.push(line.slice(5).trim())
+        }
+      }
+      const rawData = dataLines.join('\n')
+      if (!rawData) return
+
+      if (eventName === 'progress') {
+        try {
+          onProgress?.(JSON.parse(rawData) as RoadmapProgressEvent)
+        } catch {
+          // Ignore malformed intermediate progress frames
+        }
+      } else if (eventName === 'complete') {
+        finalResult = JSON.parse(rawData) as {
+          course: StudySubject
+          summary: string
+        }
+      } else if (eventName === 'error') {
+        const err = JSON.parse(rawData) as BackendApiErrorPayload
+        throw new ApiClientError(
+          502,
+          err.code || 'AI_UPSTREAM_ERROR',
+          err.message || 'Không thể tạo lộ trình bằng AI lúc này.',
+        )
+      }
+    }
+
+    while (true) {
+      const { value, done } = await reader.read()
+      if (value) {
+        buffer += decoder.decode(value, { stream: !done })
+      }
+      const frames = buffer.split(/\r?\n\r?\n/)
+      buffer = frames.pop() ?? ''
+      for (const frame of frames) {
+        if (frame.trim()) processFrame(frame)
+        if (finalResult) {
+          void reader.cancel().catch(() => {})
+          return finalResult
+        }
+      }
+      if (done) {
+        if (buffer.trim()) processFrame(buffer)
+        break
+      }
+    }
+
+    if (!finalResult) {
+      throw new ApiClientError(
+        502,
+        'AI_UPSTREAM_ERROR',
+        'Kết nối tạo lộ trình bị gián đoạn trước khi hoàn tất. Vui lòng thử lại.',
+      )
+    }
+    return finalResult
   },
 
   async generateQuiz(input: {

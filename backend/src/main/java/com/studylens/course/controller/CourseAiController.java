@@ -1,5 +1,6 @@
 package com.studylens.course.controller;
 
+import com.studylens.common.dto.ApiErrorResponse;
 import com.studylens.common.security.AuthPrincipal;
 import com.studylens.course.dto.CourseAiDtos.AskTutorRequest;
 import com.studylens.course.dto.CourseAiDtos.AskTutorResponse;
@@ -11,9 +12,17 @@ import com.studylens.course.dto.CourseAiDtos.GenerateRoadmapRequest;
 import com.studylens.course.dto.CourseAiDtos.GenerateRoadmapResponse;
 import com.studylens.course.dto.CourseAiDtos.GeneratedEssayExercise;
 import com.studylens.course.dto.CourseAiDtos.GeneratedQuizQuestion;
+import com.studylens.course.exception.CourseException;
 import com.studylens.course.service.CourseAiService;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
+import java.io.IOException;
+import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -21,10 +30,13 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 @RestController
 @RequestMapping("/api/v1/courses/{courseId}/ai")
 public class CourseAiController {
+
+    private static final Logger log = LoggerFactory.getLogger(CourseAiController.class);
 
     private final CourseAiService courseAiService;
 
@@ -38,6 +50,58 @@ public class CourseAiController {
             @PathVariable String courseId,
             @Valid @RequestBody(required = false) GenerateRoadmapRequest request) {
         return ResponseEntity.ok(courseAiService.generateRoadmap(principal.id(), courseId, request));
+    }
+
+    @PostMapping(value = "/roadmap/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter generateRoadmapStream(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable String courseId,
+            @Valid @RequestBody(required = false) GenerateRoadmapRequest request,
+            HttpServletResponse response) {
+        response.setHeader("X-Accel-Buffering", "no");
+        response.setHeader("Cache-Control", "no-cache");
+
+        SseEmitter emitter = new SseEmitter(300_000L);
+        emitter.onTimeout(emitter::complete);
+        String userId = principal.id();
+
+        CompletableFuture.runAsync(() -> {
+            try {
+                GenerateRoadmapResponse result = courseAiService.generateRoadmap(
+                        userId,
+                        courseId,
+                        request,
+                        event -> sendSseEvent(emitter, "progress", event));
+                sendSseEvent(emitter, "complete", result);
+                emitter.complete();
+            } catch (CourseException ex) {
+                sendSseEvent(
+                        emitter,
+                        "error",
+                        new ApiErrorResponse(ex.getCode().name(), ex.getMessage(), Instant.now(), null));
+                emitter.complete();
+            } catch (Exception ex) {
+                sendSseEvent(
+                        emitter,
+                        "error",
+                        new ApiErrorResponse(
+                                "AI_UPSTREAM_ERROR",
+                                "Không thể tạo lộ trình bằng AI lúc này. Vui lòng thử lại.",
+                                Instant.now(),
+                                null));
+                emitter.complete();
+            }
+        });
+
+        return emitter;
+    }
+
+    private static void sendSseEvent(SseEmitter emitter, String name, Object data) {
+        try {
+            emitter.send(SseEmitter.event().name(name).data(data, MediaType.APPLICATION_JSON));
+        } catch (IOException | IllegalStateException ex) {
+            log.debug("SSE client closed before event '{}': {}", name, ex.getMessage());
+        }
     }
 
     @PostMapping("/quiz")

@@ -25,6 +25,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
+import { InlineRichText } from '@/components/course/RichText'
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -420,10 +421,11 @@ export function EssayTakePage() {
                       >
                         <div className="flex min-w-0 flex-1 flex-col gap-1">
                           <span className="font-semibold text-foreground">
-                            Câu {item.questionNumber}: {item.exercise.prompt}
+                            Câu {item.questionNumber}:{' '}
+                            <InlineRichText text={item.exercise.prompt} />
                           </span>
                           <span className="leading-relaxed text-pillar-essay-fg">
-                            Góp ý: {item.feedback}
+                            Góp ý: <InlineRichText text={item.feedback} />
                           </span>
                         </div>
                         <Button
@@ -468,7 +470,7 @@ export function EssayTakePage() {
                     <span className="mr-2 inline-flex rounded-md bg-pillar-essay-bg px-2 py-0.5 text-xs font-bold text-pillar-essay-fg tabular-nums">
                       Câu {idx + 1}
                     </span>
-                    {ex.prompt}
+                    <InlineRichText text={ex.prompt} />
                   </h2>
 
                   {submitted ? (
@@ -487,7 +489,7 @@ export function EssayTakePage() {
                 </div>
 
                 <p className="rounded-xl bg-bento-streak-bg/70 px-3.5 py-2.5 text-xs leading-relaxed text-pillar-essay-fg">
-                  {ex.structureHint}
+                  <InlineRichText text={ex.structureHint} />
                 </p>
 
                 <Field>
@@ -539,7 +541,7 @@ export function EssayTakePage() {
                           htmlFor={`essay-${ex.id}-rubric-${pIdx}`}
                           className="cursor-pointer text-xs leading-relaxed text-foreground"
                         >
-                          {point}
+                          <InlineRichText text={point} />
                         </label>
                       </li>
                     ))}
@@ -556,7 +558,7 @@ export function EssayTakePage() {
                     )}
                   >
                     <span className="font-semibold">Nhận xét AI: </span>
-                    {ev.feedback}
+                    <InlineRichText text={ev.feedback} />
                   </p>
                 ) : null}
               </article>

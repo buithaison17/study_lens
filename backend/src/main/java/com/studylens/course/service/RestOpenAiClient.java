@@ -11,6 +11,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
@@ -27,6 +29,12 @@ public class RestOpenAiClient implements OpenAiClient {
 
     private static final Logger log = LoggerFactory.getLogger(RestOpenAiClient.class);
     private static final ObjectMapper SCHEMA_MAPPER = new ObjectMapper();
+    private static final Pattern END_USER_REQUEST_TAG = Pattern.compile("</USER_REQUEST>", Pattern.CASE_INSENSITIVE);
+    private static final Pattern THINK_BLOCK_PATTERN = Pattern.compile(
+            "<(?:think|thought)>.*?</(?:think|thought)>",
+            Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+    private static final Pattern FENCED_BLOCK_PATTERN = Pattern.compile(
+            "```(?:[a-zA-Z0-9_-]*)\\s*([\\s\\S]*?)```");
 
     private final RestClient restClient;
     private final String apiKey;
@@ -93,7 +101,7 @@ public class RestOpenAiClient implements OpenAiClient {
         payload.put("stream", false);
         payload.put("input", messages);
 
-        return callResponsesApi(payload);
+        return stripEchoedTags(callResponsesApi(payload));
     }
 
     private String callResponsesApi(Map<String, Object> payload) {
@@ -155,25 +163,107 @@ public class RestOpenAiClient implements OpenAiClient {
         }
     }
 
+    static String stripEchoedTags(String raw) {
+        if (raw == null) return null;
+        String cleaned = raw;
+        Matcher endTag = END_USER_REQUEST_TAG.matcher(cleaned);
+        int lastEnd = -1;
+        while (endTag.find()) {
+            lastEnd = endTag.end();
+        }
+        if (lastEnd >= 0) {
+            cleaned = cleaned.substring(lastEnd);
+        }
+        cleaned = THINK_BLOCK_PATTERN.matcher(cleaned).replaceAll("");
+        return cleaned.trim();
+    }
+
     static String unwrapJson(String raw) {
         if (raw == null) return null;
-        String trimmed = raw.trim();
-        if (trimmed.startsWith("```")) {
-            int firstNewline = trimmed.indexOf('\n');
-            if (firstNewline > 0) {
-                trimmed = trimmed.substring(firstNewline + 1);
+        String cleaned = stripEchoedTags(raw);
+        if (cleaned.isEmpty()) return cleaned;
+
+        // 1. Prefer the last fenced code block containing a JSON object (avoids braces inside echoed prose/code).
+        List<String> fencedCandidates = new ArrayList<>();
+        Matcher fenceMatcher = FENCED_BLOCK_PATTERN.matcher(cleaned);
+        while (fenceMatcher.find()) {
+            String inner = fenceMatcher.group(1).trim();
+            if (inner.startsWith("{") && inner.endsWith("}")) {
+                fencedCandidates.add(inner);
             }
-            if (trimmed.endsWith("```")) {
-                trimmed = trimmed.substring(0, trimmed.length() - 3);
-            }
-            trimmed = trimmed.trim();
         }
-        int start = trimmed.indexOf('{');
-        int end = trimmed.lastIndexOf('}');
+        for (int i = fencedCandidates.size() - 1; i >= 0; i--) {
+            if (isValidJsonObject(fencedCandidates.get(i))) {
+                return fencedCandidates.get(i);
+            }
+        }
+        if (!fencedCandidates.isEmpty()) {
+            return fencedCandidates.get(fencedCandidates.size() - 1);
+        }
+
+        // 2. Scan balanced top-level {...} objects respecting JSON strings and escapes.
+        List<String> balancedObjects = extractBalancedJsonObjects(cleaned);
+        for (int i = balancedObjects.size() - 1; i >= 0; i--) {
+            if (isValidJsonObject(balancedObjects.get(i))) {
+                return balancedObjects.get(i);
+            }
+        }
+        if (!balancedObjects.isEmpty()) {
+            return balancedObjects.get(balancedObjects.size() - 1);
+        }
+
+        int start = cleaned.indexOf('{');
+        int end = cleaned.lastIndexOf('}');
         if (start >= 0 && end > start) {
-            return trimmed.substring(start, end + 1);
+            return cleaned.substring(start, end + 1);
         }
-        return trimmed;
+        return cleaned;
+    }
+
+    private static boolean isValidJsonObject(String candidate) {
+        try {
+            JsonNode node = SCHEMA_MAPPER.readTree(candidate);
+            return node != null && node.isObject();
+        } catch (JsonProcessingException ex) {
+            return false;
+        }
+    }
+
+    private static List<String> extractBalancedJsonObjects(String text) {
+        List<String> objects = new ArrayList<>();
+        int depth = 0;
+        int start = -1;
+        boolean inString = false;
+        boolean escaped = false;
+
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (inString) {
+                if (escaped) {
+                    escaped = false;
+                } else if (c == '\\') {
+                    escaped = true;
+                } else if (c == '"') {
+                    inString = false;
+                }
+                continue;
+            }
+            if (c == '"') {
+                inString = true;
+            } else if (c == '{') {
+                if (depth == 0) start = i;
+                depth++;
+            } else if (c == '}') {
+                if (depth > 0) {
+                    depth--;
+                    if (depth == 0 && start >= 0) {
+                        objects.add(text.substring(start, i + 1));
+                        start = -1;
+                    }
+                }
+            }
+        }
+        return objects;
     }
 
     static String extractOutputText(JsonNode root) {

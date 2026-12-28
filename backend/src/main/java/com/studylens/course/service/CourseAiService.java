@@ -1,6 +1,7 @@
 package com.studylens.course.service;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.json.JsonReadFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.studylens.course.dto.CourseAiDtos.AskTutorRequest;
@@ -14,6 +15,7 @@ import com.studylens.course.dto.CourseAiDtos.GenerateRoadmapRequest;
 import com.studylens.course.dto.CourseAiDtos.GenerateRoadmapResponse;
 import com.studylens.course.dto.CourseAiDtos.GeneratedEssayExercise;
 import com.studylens.course.dto.CourseAiDtos.GeneratedQuizQuestion;
+import com.studylens.course.dto.CourseAiDtos.RoadmapProgressEvent;
 import com.studylens.course.dto.CourseDtos.CourseResponse;
 import com.studylens.course.exception.CourseErrorCode;
 import com.studylens.course.exception.CourseException;
@@ -31,7 +33,17 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -39,16 +51,28 @@ import org.springframework.stereotype.Service;
 @Service
 public class CourseAiService {
 
+    private static final Logger log = LoggerFactory.getLogger(CourseAiService.class);
+
     private static final int LONG_DOCUMENT_THRESHOLD_CHARS = 12_000;
-    private static final int STAGE_DETAIL_CONTEXT_CHARS = 14_000;
+    private static final int LESSON_DETAIL_CONTEXT_CHARS = 14_000;
     private static final int QUIZ_ESSAY_CONTEXT_CHARS = 16_000;
     private static final int TUTOR_CONTEXT_CHARS = 14_000;
     private static final int MAX_ROADMAP_STAGES = 5;
+    private static final int MAX_LESSONS_PER_STAGE = 3;
+    private static final int MAX_PARALLEL_AI_CALLS = 3;
+
+    private static final Pattern STAGE_PREFIX_PATTERN = Pattern.compile(
+            "^\\s*(?:Chặng|Chương|Phần|Stage|Module)\\s*\\d+\\s*[:\\-–—.]\\s*",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern LESSON_PREFIX_PATTERN = Pattern.compile(
+            "^\\s*(?:Bài(?:\\s*học)?|Lesson)\\s*\\d+(?:\\.\\d+)?\\s*[:\\-–—.]\\s*",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
 
     private final CourseService courseService;
     private final CourseRepository courseRepository;
     private final OpenAiClient openAiClient;
     private final ObjectMapper objectMapper;
+    private final ObjectMapper lenientObjectMapper;
     private final DocumentChunker documentChunker;
 
     @Autowired
@@ -62,6 +86,10 @@ public class CourseAiService {
         this.courseRepository = courseRepository;
         this.openAiClient = openAiClient;
         this.objectMapper = objectMapper;
+        this.lenientObjectMapper = objectMapper.copy()
+                .enable(JsonReadFeature.ALLOW_TRAILING_COMMA.mappedFeature())
+                .enable(JsonReadFeature.ALLOW_UNESCAPED_CONTROL_CHARS.mappedFeature())
+                .enable(JsonReadFeature.ALLOW_BACKSLASH_ESCAPING_ANY_CHARACTER.mappedFeature());
         this.documentChunker = documentChunker;
     }
 
@@ -77,6 +105,14 @@ public class CourseAiService {
             String userId,
             String courseId,
             GenerateRoadmapRequest request) {
+        return generateRoadmap(userId, courseId, request, null);
+    }
+
+    public GenerateRoadmapResponse generateRoadmap(
+            String userId,
+            String courseId,
+            GenerateRoadmapRequest request,
+            Consumer<RoadmapProgressEvent> progressListener) {
         Course course = courseService.findOwnedCourse(userId, courseId);
 
         List<CourseDocumentMeta> activeDocs = activeDocuments(course);
@@ -87,72 +123,82 @@ public class CourseAiService {
                     "Vui lòng tải ít nhất 1 tài liệu lên trước khi tạo lộ trình học.");
         }
 
+        ProgressTracker progress = new ProgressTracker(progressListener);
+        progress.emit(5, "chunking", "Đang đọc và chia nhỏ tài liệu khóa học…", 0, 1);
+
         String effectiveSyllabus = (request != null && request.syllabusText() != null && !request.syllabusText().isBlank())
                 ? request.syllabusText().trim()
                 : course.getSyllabusText();
 
         List<DocumentChunk> chunks = documentChunker.chunkDocuments(effectiveSyllabus, activeDocs);
-        String outlineContext = buildRoadmapOutlineContext(course, chunks);
+        String outlineContext = buildRoadmapOutlineContext(course, chunks, progress);
 
-        String outlineSystemPrompt = """
-                Bạn là giảng viên đại học thiết kế khung lộ trình ôn thi chuyên sâu cho StudyLens.
-                Hãy trả về JSON đúng schema tiếng Việt, bám sát tài liệu và đề cương sinh viên cung cấp.
-                Tạo 3 đến 5 chặng học logic từ nền tảng đến vận dụng; mỗi chặng có tiêu đề, tóm tắt, thời lượng ước tính, 3 đến 5 ý trọng tâm (keyPoints) và 3 đến 5 từ khóa tra cứu (focusKeywords).
-                """;
-        String outlineUserPrompt = "Môn học: " + course.getName() + "\n\n" + outlineContext;
-
-        String rawOutlineJson = openAiClient.generateStructuredJson(
-                outlineSystemPrompt,
-                outlineUserPrompt,
-                "StudyRoadmapOutline",
-                roadmapOutlineSchema());
-
-        JsonNode outlineRoot = parseJson(rawOutlineJson);
-        String summary = outlineRoot.path("summary").asText("AI đã tạo lộ trình học chi tiết cho môn " + course.getName() + ".");
+        progress.emit(28, "outline", "AI đang thiết kế khung lộ trình và danh sách bài học…", 0, 1);
+        JsonNode outlineRoot = generateOutlineWithRetry(course.getName(), outlineContext);
+        String summary = outlineRoot.path("summary")
+                .asText("AI đã tạo lộ trình học chi tiết cho môn " + course.getName() + ".");
         JsonNode stagesNode = outlineRoot.path("stages");
-        if (stagesNode == null || !stagesNode.isArray() || stagesNode.isEmpty()) {
-            throw new CourseException(
-                    CourseErrorCode.AI_UPSTREAM_ERROR,
-                    HttpStatus.BAD_GATEWAY,
-                    "AI chưa tạo được chặng học hợp lệ từ tài liệu. Vui lòng thử lại.");
+
+        List<StageOutlinePlan> stagePlans = parseStageOutlinePlans(stagesNode);
+        List<LessonGenerationTask> lessonTasks = new ArrayList<>();
+        for (int sIdx = 0; sIdx < stagePlans.size(); sIdx++) {
+            StageOutlinePlan stagePlan = stagePlans.get(sIdx);
+            for (LessonOutlinePlan lessonPlan : stagePlan.lessons()) {
+                lessonTasks.add(new LessonGenerationTask(sIdx, stagePlan, lessonPlan));
+            }
         }
 
-        List<StudyStage> generatedStages = new ArrayList<>();
-        int stageLimit = Math.min(stagesNode.size(), MAX_ROADMAP_STAGES);
-        for (int i = 0; i < stageLimit; i++) {
-            JsonNode stgNode = stagesNode.get(i);
-            String stageTitle = stgNode.path("title").asText("");
-            String stageSummary = stgNode.path("summary").asText("");
-            int stageMinutes = stgNode.path("estimatedMinutes").asInt(40);
-            List<String> keyPointTexts = readStringList(stgNode.path("keyPoints"));
-            List<String> focusKeywords = readStringList(stgNode.path("focusKeywords"));
+        int totalLessons = lessonTasks.size();
+        progress.emit(
+                35,
+                "lessons",
+                String.format("Đã dựng khung %d chặng (%d bài học). Đang biên soạn chi tiết từng bài…",
+                        stagePlans.size(), totalLessons),
+                0,
+                totalLessons);
 
-            String stageQuery = stageTitle + " " + stageSummary + " "
-                    + String.join(" ", keyPointTexts) + " " + String.join(" ", focusKeywords);
-            List<DocumentChunk> relevantChunks = documentChunker.selectRelevantChunks(
-                    chunks, stageQuery, STAGE_DETAIL_CONTEXT_CHARS);
+        AtomicInteger completedLessons = new AtomicInteger(0);
+        List<StageLesson> generatedLessons = runInParallel(
+                lessonTasks,
+                task -> {
+                    StageLesson lesson = generateLessonDetailWithRetry(course, chunks, task);
+                    int done = completedLessons.incrementAndGet();
+                    int pct = 35 + (int) Math.round(60.0 * done / Math.max(1, totalLessons));
+                    progress.emit(
+                            Math.min(95, pct),
+                            "lessons",
+                            String.format("Đã biên soạn xong bài %d/%d: %s", done, totalLessons, task.lessonPlan().title()),
+                            done,
+                            totalLessons);
+                    return lesson;
+                });
 
-            List<StageLesson> lessons = generateStageLessonsWithRetry(
-                    course.getName(),
-                    stageTitle,
-                    stageSummary,
-                    keyPointTexts,
-                    formatChunks(course.getGoalNote(), relevantChunks, course.getName()));
+        List<List<StageLesson>> lessonsByStage = new ArrayList<>(stagePlans.size());
+        for (int i = 0; i < stagePlans.size(); i++) {
+            lessonsByStage.add(new ArrayList<>());
+        }
+        for (int i = 0; i < lessonTasks.size(); i++) {
+            lessonsByStage.get(lessonTasks.get(i).stageIndex()).add(generatedLessons.get(i));
+        }
 
+        List<StudyStage> generatedStages = new ArrayList<>(stagePlans.size());
+        for (int sIdx = 0; sIdx < stagePlans.size(); sIdx++) {
+            StageOutlinePlan plan = stagePlans.get(sIdx);
             List<StudyStage.StageChecklistItem> keyPoints = new ArrayList<>();
-            for (String kp : keyPointTexts) {
+            for (String kp : plan.keyPoints()) {
                 keyPoints.add(new StudyStage.StageChecklistItem(CourseService.newId("kp"), kp, false));
             }
-
             generatedStages.add(new StudyStage(
                     CourseService.newId("stg"),
-                    stageTitle,
+                    plan.title(),
                     false,
-                    stageSummary,
-                    stageMinutes,
+                    plan.summary(),
+                    plan.estimatedMinutes(),
                     keyPoints,
-                    lessons));
+                    lessonsByStage.get(sIdx)));
         }
+
+        progress.emit(98, "saving", "Đang lưu lộ trình học vào khóa học…", totalLessons, totalLessons);
 
         if (effectiveSyllabus != null && !effectiveSyllabus.isBlank()) {
             course.setSyllabusText(effectiveSyllabus);
@@ -179,6 +225,7 @@ public class CourseAiService {
 
         Course saved = courseRepository.save(course);
         courseService.recordTodayActivity(userId);
+        progress.emit(100, "complete", "Hoàn tất tạo lộ trình học chi tiết!", totalLessons, totalLessons);
         return new GenerateRoadmapResponse(CourseResponse.from(saved), summary);
     }
 
@@ -341,72 +388,36 @@ public class CourseAiService {
         return new AskTutorResponse(answer.trim(), citedDocs);
     }
 
-    private String buildRoadmapOutlineContext(Course course, List<DocumentChunk> chunks) {
-        int totalChars = chunks.stream().mapToInt(c -> c.content().length()).sum();
-        if (totalChars <= LONG_DOCUMENT_THRESHOLD_CHARS || chunks.size() <= 1) {
-            return formatChunks(course.getGoalNote(), chunks, course.getName());
-        }
+    private JsonNode generateOutlineWithRetry(String courseName, String outlineContext) {
+        String outlineSystemPrompt = """
+                Bạn là giảng viên đại học thiết kế khung lộ trình ôn thi chuyên sâu cho StudyLens.
+                Hãy trả về JSON đúng schema tiếng Việt, bám sát tài liệu và đề cương sinh viên cung cấp.
 
-        String mapSystemPrompt = """
-                Bạn là trợ lý học thuật tóm tắt tài liệu ôn thi đại học bằng tiếng Việt.
-                Hãy rút gọn đoạn tài liệu sau thành gạch đầu dòng ngắn gọn (tối đa 10 dòng): chủ đề chính, định nghĩa/công thức cốt lõi và điểm hay ra thi.
+                QUY TẮC:
+                - Chia thành 3 đến 5 chặng học logic từ nền tảng đến vận dụng.
+                - Mỗi chặng gồm 2 đến 3 bài học (lessons) phân tách rạch ròi theo từng mảng kiến thức chuyên sâu.
+                - KHÔNG ghi tiền tố đánh số như "Chặng 1:", "Bài 1.1:" vào đầu trường title (giao diện sẽ tự đánh số).
+                - Mỗi bài học ghi rõ objective (mục tiêu cần nắm sau khi học xong) và 3-5 focusKeywords sát tài liệu gốc để truy xuất ngữ cảnh chi tiết.
                 """;
-
-        StringBuilder condensed = new StringBuilder();
-        if (course.getGoalNote() != null && !course.getGoalNote().isBlank()) {
-            condensed.append("Mục tiêu: ").append(course.getGoalNote()).append("\n\n");
-        }
-        condensed.append("Bản tóm tắt theo từng phần tài liệu:\n");
-        for (int i = 0; i < chunks.size(); i++) {
-            DocumentChunk chunk = chunks.get(i);
-            String chunkPrompt = String.format(
-                    "Môn học: %s%nNguồn: %s (Phần %d/%d)%n%nNội dung:%n%s",
-                    course.getName(), chunk.sourceName(), i + 1, chunks.size(), chunk.content());
-            String digest = openAiClient.generateText(
-                    mapSystemPrompt,
-                    List.of(Map.of("role", "user", "content", chunkPrompt)));
-            condensed.append("--- ").append(chunk.sourceName())
-                    .append(" [Phần ").append(i + 1).append("] ---\n")
-                    .append(digest.trim()).append("\n\n");
-        }
-        return condensed.toString();
-    }
-
-    private List<StageLesson> generateStageLessonsWithRetry(
-            String courseName,
-            String stageTitle,
-            String stageSummary,
-            List<String> keyPoints,
-            String stageMaterialContext) {
-        String detailSystemPrompt = """
-                Bạn là giảng viên đại học biên soạn bài học ôn thi chi tiết cho StudyLens.
-                Hãy trả về JSON đúng schema tiếng Việt cho duy nhất chặng học được yêu cầu, gồm 2 đến 3 bài học chi tiết có lý thuyết dễ hiểu, khái niệm/công thức kèm ví dụ và các bẫy hay gặp trong đề thi.
-                """;
-        String detailUserPrompt = String.format(
-                "Môn học: %s%nChặng học: %s%nMô tả chặng: %s%nÝ trọng tâm:%n- %s%n%nĐoạn tài liệu liên quan:%n%s",
-                courseName,
-                stageTitle,
-                stageSummary,
-                keyPoints.isEmpty() ? stageTitle : String.join("\n- ", keyPoints),
-                stageMaterialContext);
+        String outlineUserPrompt = "Môn học: " + courseName + "\n\n" + outlineContext;
 
         CourseException lastError = null;
         for (int attempt = 0; attempt < 2; attempt++) {
             try {
-                String rawDetailJson = openAiClient.generateStructuredJson(
-                        detailSystemPrompt,
-                        detailUserPrompt,
-                        "StudyStageDetail",
-                        stageDetailSchema());
-                JsonNode detailRoot = parseJson(rawDetailJson);
-                List<StageLesson> lessons = mapLessons(detailRoot.path("lessons"));
-                if (!lessons.isEmpty()) {
-                    return lessons;
+                String rawOutlineJson = openAiClient.generateStructuredJson(
+                        outlineSystemPrompt,
+                        outlineUserPrompt,
+                        "StudyRoadmapOutline",
+                        roadmapOutlineSchema());
+                JsonNode outlineRoot = parseJson(rawOutlineJson);
+                JsonNode stagesNode = outlineRoot.path("stages");
+                if (stagesNode != null && stagesNode.isArray() && !stagesNode.isEmpty()) {
+                    return outlineRoot;
                 }
                 lastError = new CourseException(
                         CourseErrorCode.AI_UPSTREAM_ERROR,
                         HttpStatus.BAD_GATEWAY,
-                        "AI chưa sinh được bài học chi tiết cho chặng \"" + stageTitle + "\". Vui lòng thử lại.");
+                        "AI chưa tạo được chặng học hợp lệ từ tài liệu. Vui lòng thử lại.");
             } catch (CourseException ex) {
                 if (ex.getCode() != CourseErrorCode.AI_UPSTREAM_ERROR) {
                     throw ex;
@@ -415,6 +426,242 @@ public class CourseAiService {
             }
         }
         throw lastError;
+    }
+
+    private String buildRoadmapOutlineContext(
+            Course course,
+            List<DocumentChunk> chunks,
+            ProgressTracker progress) {
+        int totalChars = chunks.stream().mapToInt(c -> c.content().length()).sum();
+        if (totalChars <= LONG_DOCUMENT_THRESHOLD_CHARS || chunks.size() <= 1) {
+            return formatChunks(course.getGoalNote(), chunks, course.getName());
+        }
+
+        String mapSystemPrompt = """
+                Bạn là trợ lý học thuật chuyên nghiệp, có nhiệm vụ phân tích và hệ thống hóa chi tiết tài liệu ôn thi đại học bằng tiếng Việt.
+
+                NHIỆM VỤ:
+                Đọc kỹ đoạn tài liệu được cung cấp và trích xuất đầy đủ, chính xác mọi kiến thức quan trọng dưới dạng gạch đầu dòng có cấu trúc rõ ràng, đảm bảo không bỏ sót các chi tiết cốt lõi phục vụ cho việc ôn thi.
+
+                CẤU TRÚC TRÍCH XUẤT:
+                1. Chủ đề chính: Nêu rõ tên chương/mục hoặc nội dung bao quát của đoạn tài liệu.
+                2. Khái niệm & Lý thuyết cốt lõi: Trình bày đầy đủ các định nghĩa, bản chất, đặc điểm, cơ chế hoạt động hoặc phân loại xuất hiện trong bài (giải thích rõ ràng, không chỉ liệt kê tên gọi).
+                3. Công thức, Định lý & Quy tắc (nếu có): Giữ nguyên chính xác công thức, định lý, điều kiện áp dụng và ý nghĩa của từng tham số/biến số.
+                4. Phương pháp & Ví dụ minh họa (nếu có): Tóm lược các bước giải bài, thuật toán, quy trình thực hiện hoặc ví dụ tiêu biểu để dễ hình dung.
+                5. Trọng tâm ôn thi & Lưu ý dễ nhầm lẫn: Chỉ ra các điểm dễ ra câu hỏi trắc nghiệm/tự luận, sự so sánh/khác biệt giữa các khái niệm, các trường hợp ngoại lệ hoặc lỗi sai sinh viên thường gặp.
+
+                QUY TẮC:
+                - Bám sát tuyệt đối nội dung đoạn tài liệu gốc; không suy diễn hay thêm kiến thức bên ngoài.
+                - Độ dài linh hoạt theo mật độ kiến thức của đoạn văn (không cắt xén thông tin quan trọng để ép ngắn).
+                - Dùng tiếng Việt học thuật chuẩn xác; giữ nguyên thuật ngữ tiếng Anh chuyên ngành trong ngoặc đơn nếu có trong tài liệu gốc.
+                - Trình bày bằng các gạch đầu dòng phân cấp rõ ràng, mạch lạc.
+                """;
+
+        int totalChunks = chunks.size();
+        progress.emit(8, "summarizing",
+                String.format("Tài liệu dài — đang tóm tắt %d phần nội dung…", totalChunks), 0, totalChunks);
+
+        List<Integer> indices = new ArrayList<>(totalChunks);
+        for (int i = 0; i < totalChunks; i++) {
+            indices.add(i);
+        }
+
+        AtomicInteger completedChunks = new AtomicInteger(0);
+        List<String> digests = runInParallel(indices, idx -> {
+            DocumentChunk chunk = chunks.get(idx);
+            String chunkPrompt = String.format(
+                    "Môn học: %s%nNguồn: %s (Phần %d/%d)%n%nNội dung:%n%s",
+                    course.getName(), chunk.sourceName(), idx + 1, totalChunks, chunk.content());
+            String digest = openAiClient.generateText(
+                    mapSystemPrompt,
+                    List.of(Map.of("role", "user", "content", chunkPrompt)));
+            int done = completedChunks.incrementAndGet();
+            int pct = 8 + (int) Math.round(17.0 * done / Math.max(1, totalChunks));
+            progress.emit(
+                    Math.min(25, pct),
+                    "summarizing",
+                    String.format("Đã phân tích phần tài liệu %d/%d", done, totalChunks),
+                    done,
+                    totalChunks);
+            return digest;
+        });
+
+        StringBuilder condensed = new StringBuilder();
+        if (course.getGoalNote() != null && !course.getGoalNote().isBlank()) {
+            condensed.append("Mục tiêu: ").append(course.getGoalNote()).append("\n\n");
+        }
+        condensed.append("Bản tóm tắt theo từng phần tài liệu:\n");
+        for (int i = 0; i < totalChunks; i++) {
+            condensed.append("--- ").append(chunks.get(i).sourceName())
+                    .append(" [Phần ").append(i + 1).append("] ---\n")
+                    .append(digests.get(i).trim()).append("\n\n");
+        }
+        return condensed.toString();
+    }
+
+    private StageLesson generateLessonDetailWithRetry(
+            Course course,
+            List<DocumentChunk> allChunks,
+            LessonGenerationTask task) {
+        StageOutlinePlan stage = task.stagePlan();
+        LessonOutlinePlan lesson = task.lessonPlan();
+
+        String query = stage.title() + " " + lesson.title() + " " + lesson.objective() + " "
+                + String.join(" ", lesson.focusKeywords()) + " " + String.join(" ", stage.focusKeywords());
+        List<DocumentChunk> relevantChunks = documentChunker.selectRelevantChunks(
+                allChunks, query, LESSON_DETAIL_CONTEXT_CHARS);
+        String lessonMaterialContext = formatChunks(course.getGoalNote(), relevantChunks, course.getName());
+
+        String detailSystemPrompt = """
+                Bạn là giảng viên đại học biên soạn bài giảng ôn thi CHUYÊN SÂU và ĐẦY ĐỦ cho StudyLens.
+                Hãy trả về JSON đúng schema tiếng Việt cho DUY NHẤT bài học được yêu cầu, bám sát học liệu cung cấp.
+
+                YÊU CẦU ĐỘ SÂU BẮT BUỘC:
+                1. sections (3 đến 4 mục lớn theo mạch từ bản chất -> cơ chế -> vận dụng):
+                   - heading: tiêu đề đánh số rõ ràng ("1. ...", "2. ...").
+                   - paragraphs: 3 đến 5 đoạn văn giải thích ĐẦY ĐỦ bản chất, cơ chế hoạt động, lý do thiết kế và điều kiện áp dụng. Viết sâu như giáo trình/bài giảng đại học, tuyệt đối KHÔNG tóm tắt sơ sài 1-2 câu. Có thể dùng `inline code`, **chữ đậm** và khối code ```lang ... ``` khi phù hợp với môn CNTT/Toán/Kỹ thuật.
+                   - takeaways: 3 đến 4 ý chốt ngắn gọn, sắc bén để ôn nhanh trước giờ thi.
+                   - subsections: 2 đến 4 ý triển khai phụ / phân loại chi tiết theo mẫu "Tên ý nhỏ: giải thích đầy đủ vai trò hoặc cách hoạt động" (không chỉ liệt kê tên suông).
+                   - examples: 1 đến 3 ví dụ thực tế cụ thể (với môn CNTT kèm đoạn code ngắn chuẩn cú pháp; với môn Kinh tế/Toán/Luật nêu tình huống và các bước phân tích cụ thể).
+                   - references: tên tài liệu hoặc chương/mục nguồn liên quan trong học liệu.
+                2. concepts (3 đến 5 khái niệm / công thức / quy tắc cốt lõi của bài):
+                   - Đầy đủ term, formulaOrRule (định nghĩa chuẩn hoặc công thức/cú pháp), example minh họa rõ ràng, relatedConcepts (1-3 khái niệm liên quan), difficulty ("basic" hoặc "advanced"), commonMistakes (1-2 hiểu nhầm phổ biến).
+                3. examTraps (2 đến 4 bẫy đề thi thực tế):
+                   - Đầy đủ trap (tình huống dễ mất điểm), howToAvoid (cách phân tích đúng), relatedTopics, preventionTips (1-2 mẹo kiểm tra nhanh), relatedSectionId (tên mục liên quan trong bài hoặc "").
+                """;
+
+        String detailUserPrompt = String.format(
+                "Môn học: %s%nChặng học: %s — %s%nBài học cần biên soạn: %s%nMục tiêu bài học: %s%nTừ khóa trọng tâm: %s%n%nĐoạn tài liệu liên quan:%n%s",
+                course.getName(),
+                stage.title(),
+                stage.summary(),
+                lesson.title(),
+                lesson.objective(),
+                String.join(", ", lesson.focusKeywords()),
+                lessonMaterialContext);
+
+        CourseException lastError = null;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                String rawDetailJson = openAiClient.generateStructuredJson(
+                        detailSystemPrompt,
+                        detailUserPrompt,
+                        "StudyLessonDetail",
+                        lessonDetailSchema());
+                JsonNode detailRoot = parseJson(rawDetailJson);
+                StageLesson mapped = mapSingleLesson(lesson.title(), lesson.estimatedMinutes(), detailRoot);
+                if (!mapped.getSections().isEmpty()) {
+                    return mapped;
+                }
+                lastError = new CourseException(
+                        CourseErrorCode.AI_UPSTREAM_ERROR,
+                        HttpStatus.BAD_GATEWAY,
+                        "AI chưa sinh được nội dung chi tiết cho bài \"" + lesson.title() + "\". Vui lòng thử lại.");
+            } catch (CourseException ex) {
+                if (ex.getCode() != CourseErrorCode.AI_UPSTREAM_ERROR) {
+                    throw ex;
+                }
+                lastError = ex;
+            }
+        }
+        throw lastError;
+    }
+
+    private <T, R> List<R> runInParallel(List<T> items, Function<T, R> worker) {
+        if (items.isEmpty()) {
+            return List.of();
+        }
+        if (items.size() == 1) {
+            return List.of(worker.apply(items.get(0)));
+        }
+
+        int poolSize = Math.min(MAX_PARALLEL_AI_CALLS, items.size());
+        ExecutorService executor = Executors.newFixedThreadPool(poolSize);
+        List<Future<R>> futures = new ArrayList<>(items.size());
+        try {
+            for (T item : items) {
+                futures.add(executor.submit(() -> worker.apply(item)));
+            }
+            List<R> results = new ArrayList<>(items.size());
+            for (Future<R> future : futures) {
+                results.add(future.get());
+            }
+            return results;
+        } catch (ExecutionException ex) {
+            for (Future<R> f : futures) {
+                f.cancel(true);
+            }
+            Throwable cause = ex.getCause();
+            if (cause instanceof CourseException ce) {
+                throw ce;
+            }
+            if (cause instanceof RuntimeException re) {
+                throw re;
+            }
+            throw new CourseException(
+                    CourseErrorCode.AI_UPSTREAM_ERROR,
+                    HttpStatus.BAD_GATEWAY,
+                    "Không thể hoàn tất quá trình sinh nội dung AI. Vui lòng thử lại.");
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            for (Future<R> f : futures) {
+                f.cancel(true);
+            }
+            throw new CourseException(
+                    CourseErrorCode.AI_UPSTREAM_ERROR,
+                    HttpStatus.BAD_GATEWAY,
+                    "Quá trình sinh nội dung AI bị gián đoạn. Vui lòng thử lại.");
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    private List<StageOutlinePlan> parseStageOutlinePlans(JsonNode stagesNode) {
+        List<StageOutlinePlan> plans = new ArrayList<>();
+        int stageLimit = Math.min(stagesNode.size(), MAX_ROADMAP_STAGES);
+        for (int i = 0; i < stageLimit; i++) {
+            JsonNode stgNode = stagesNode.get(i);
+            String stageTitle = stripLeadingPrefix(stgNode.path("title").asText(""), STAGE_PREFIX_PATTERN);
+            String stageSummary = stgNode.path("summary").asText("");
+            int stageMinutes = stgNode.path("estimatedMinutes").asInt(45);
+            List<String> keyPoints = readStringList(stgNode.path("keyPoints"));
+            List<String> focusKeywords = readStringList(stgNode.path("focusKeywords"));
+
+            List<LessonOutlinePlan> lessons = new ArrayList<>();
+            JsonNode lessonsNode = stgNode.path("lessons");
+            if (lessonsNode != null && lessonsNode.isArray()) {
+                int lessonLimit = Math.min(lessonsNode.size(), MAX_LESSONS_PER_STAGE);
+                for (int j = 0; j < lessonLimit; j++) {
+                    JsonNode lNode = lessonsNode.get(j);
+                    String lTitle = stripLeadingPrefix(lNode.path("title").asText(""), LESSON_PREFIX_PATTERN);
+                    if (lTitle.isBlank()) continue;
+                    String objective = lNode.path("objective").asText(stageSummary);
+                    int lMinutes = lNode.path("estimatedMinutes").asInt(25);
+                    List<String> lKeywords = readStringList(lNode.path("focusKeywords"));
+                    lessons.add(new LessonOutlinePlan(
+                            lTitle,
+                            objective,
+                            lMinutes,
+                            lKeywords.isEmpty() ? focusKeywords : lKeywords));
+                }
+            }
+            if (lessons.isEmpty()) {
+                lessons.add(new LessonOutlinePlan(
+                        stageTitle.isBlank() ? "Kiến thức trọng tâm" : stageTitle,
+                        stageSummary,
+                        Math.max(20, stageMinutes),
+                        focusKeywords));
+            }
+            plans.add(new StageOutlinePlan(stageTitle, stageSummary, stageMinutes, keyPoints, focusKeywords, lessons));
+        }
+        return plans;
+    }
+
+    private static String stripLeadingPrefix(String raw, Pattern pattern) {
+        if (raw == null) return "";
+        String trimmed = raw.trim();
+        String stripped = pattern.matcher(trimmed).replaceFirst("").trim();
+        return stripped.isEmpty() ? trimmed : stripped;
     }
 
     private String buildFocusedMaterialContext(Course course, String query, int maxChars) {
@@ -458,14 +705,16 @@ public class CourseAiService {
     }
 
     private static List<CourseDocumentMeta> activeDocuments(Course course) {
-        if (course.getDocuments() == null) return List.of();
+        if (course.getDocuments() == null)
+            return List.of();
         return course.getDocuments().stream()
                 .filter(d -> d.getDeletedAt() == null)
                 .toList();
     }
 
     private static String stageSummaryFor(Course course, String stageId) {
-        if (stageId == null || course.getStages() == null) return "";
+        if (stageId == null || course.getStages() == null)
+            return "";
         for (StudyStage stage : course.getStages()) {
             if (stage.getDeletedAt() == null && stageId.equals(stage.getId())) {
                 return stage.getSummary() != null ? stage.getSummary() : "";
@@ -475,7 +724,8 @@ public class CourseAiService {
     }
 
     private static String buildFocusContext(Course course, String stageId, String lessonId) {
-        if (stageId == null || course.getStages() == null) return "";
+        if (stageId == null || course.getStages() == null)
+            return "";
         for (StudyStage stage : course.getStages()) {
             if (stage.getDeletedAt() == null && stageId.equals(stage.getId())) {
                 StringBuilder sb = new StringBuilder("Chặng đang học: ").append(stage.getTitle()).append("\n");
@@ -491,57 +741,90 @@ public class CourseAiService {
         return "";
     }
 
-    private static List<StageLesson> mapLessons(JsonNode lessonsNode) {
-        List<StageLesson> lessons = new ArrayList<>();
-        if (lessonsNode == null || !lessonsNode.isArray()) return lessons;
-
-        for (JsonNode lNode : lessonsNode) {
-            List<StageLesson.LessonSection> sections = new ArrayList<>();
+    private static StageLesson mapSingleLesson(String title, int estimatedMinutes, JsonNode lNode) {
+        List<StageLesson.LessonSection> sections = new ArrayList<>();
+        if (lNode != null && lNode.path("sections").isArray()) {
             for (JsonNode secNode : lNode.path("sections")) {
                 sections.add(new StageLesson.LessonSection(
                         CourseService.newId("sec"),
                         secNode.path("heading").asText(""),
                         readStringList(secNode.path("paragraphs")),
-                        readStringList(secNode.path("takeaways"))));
+                        readStringList(secNode.path("takeaways")),
+                        readStringList(secNode.path("subsections")),
+                        readStringList(secNode.path("examples")),
+                        readStringList(secNode.path("references"))));
             }
+        }
 
-            List<StageLesson.LessonConcept> concepts = new ArrayList<>();
+        List<StageLesson.LessonConcept> concepts = new ArrayList<>();
+        if (lNode != null && lNode.path("concepts").isArray()) {
             for (JsonNode cNode : lNode.path("concepts")) {
                 concepts.add(new StageLesson.LessonConcept(
                         CourseService.newId("con"),
                         cNode.path("term").asText(""),
                         cNode.path("formulaOrRule").asText(""),
-                        cNode.path("example").asText("")));
+                        cNode.path("example").asText(""),
+                        readStringList(cNode.path("relatedConcepts")),
+                        cNode.path("difficulty").asText(""),
+                        readStringList(cNode.path("commonMistakes"))));
             }
+        }
 
-            List<StageLesson.LessonExamTrap> traps = new ArrayList<>();
+        List<StageLesson.LessonExamTrap> traps = new ArrayList<>();
+        if (lNode != null && lNode.path("examTraps").isArray()) {
             for (JsonNode tNode : lNode.path("examTraps")) {
                 traps.add(new StageLesson.LessonExamTrap(
                         CourseService.newId("trap"),
                         tNode.path("trap").asText(""),
-                        tNode.path("howToAvoid").asText("")));
+                        tNode.path("howToAvoid").asText(""),
+                        readStringList(tNode.path("relatedTopics")),
+                        readStringList(tNode.path("preventionTips")),
+                        tNode.path("relatedSectionId").asText("")));
             }
-
-            lessons.add(new StageLesson(
-                    CourseService.newId("les"),
-                    lNode.path("title").asText(""),
-                    lNode.path("estimatedMinutes").asInt(20),
-                    LessonMastery.UNRATED,
-                    sections,
-                    concepts,
-                    traps));
         }
-        return lessons;
+
+        return new StageLesson(
+                CourseService.newId("les"),
+                title,
+                estimatedMinutes,
+                LessonMastery.UNRATED,
+                sections,
+                concepts,
+                traps);
     }
 
     private JsonNode parseJson(String rawJson) {
         try {
             return objectMapper.readTree(rawJson);
-        } catch (JsonProcessingException ex) {
-            throw new CourseException(
-                    CourseErrorCode.AI_UPSTREAM_ERROR,
-                    HttpStatus.BAD_GATEWAY,
-                    "Dữ liệu AI trả về không đúng định dạng JSON mong đợi.");
+        } catch (JsonProcessingException strictEx) {
+            try {
+                return lenientObjectMapper.readTree(rawJson);
+            } catch (JsonProcessingException lenientEx) {
+                String preview = rawJson == null ? "null"
+                        : rawJson.substring(0, Math.min(200, rawJson.length())).replace('\n', ' ');
+                log.warn("Failed to parse AI JSON response: {} | preview={}", lenientEx.getOriginalMessage(), preview);
+                throw new CourseException(
+                        CourseErrorCode.AI_UPSTREAM_ERROR,
+                        HttpStatus.BAD_GATEWAY,
+                        "Dữ liệu AI trả về không đúng định dạng JSON mong đợi.");
+            }
+        }
+    }
+
+    private static final class ProgressTracker {
+        private final Consumer<RoadmapProgressEvent> listener;
+        private final AtomicInteger maxPercent = new AtomicInteger(0);
+
+        ProgressTracker(Consumer<RoadmapProgressEvent> listener) {
+            this.listener = listener;
+        }
+
+        synchronized void emit(int percent, String phase, String message, int completedSteps, int totalSteps) {
+            if (listener == null) return;
+            int clamped = Math.max(0, Math.min(100, percent));
+            int monotonic = Math.max(maxPercent.get(), clamped);
+            maxPercent.set(monotonic);
+            listener.accept(new RoadmapProgressEvent(monotonic, phase, message, completedSteps, totalSteps));
         }
     }
 
@@ -549,11 +832,31 @@ public class CourseAiService {
         List<String> list = new ArrayList<>();
         if (arrayNode != null && arrayNode.isArray()) {
             for (JsonNode item : arrayNode) {
-                if (item.isTextual()) list.add(item.asText());
+                if (item.isTextual())
+                    list.add(item.asText());
             }
         }
         return list;
     }
+
+    private record LessonOutlinePlan(
+            String title,
+            String objective,
+            int estimatedMinutes,
+            List<String> focusKeywords) {}
+
+    private record StageOutlinePlan(
+            String title,
+            String summary,
+            int estimatedMinutes,
+            List<String> keyPoints,
+            List<String> focusKeywords,
+            List<LessonOutlinePlan> lessons) {}
+
+    private record LessonGenerationTask(
+            int stageIndex,
+            StageOutlinePlan stagePlan,
+            LessonOutlinePlan lessonPlan) {}
 
     // --- OpenAI Strict JSON Schemas (additionalProperties: false, all properties required) ---
 
@@ -583,36 +886,48 @@ public class CourseAiService {
     }
 
     private static Map<String, Object> roadmapOutlineSchema() {
+        Map<String, Object> lessonOutlineSchema = strictObject(Map.of(
+                "title", strType(),
+                "objective", strType(),
+                "estimatedMinutes", intType(),
+                "focusKeywords", arrayOf(strType())));
         Map<String, Object> stageOutlineSchema = strictObject(Map.of(
                 "title", strType(),
                 "summary", strType(),
                 "estimatedMinutes", intType(),
                 "keyPoints", arrayOf(strType()),
-                "focusKeywords", arrayOf(strType())));
+                "focusKeywords", arrayOf(strType()),
+                "lessons", arrayOf(lessonOutlineSchema)));
         return strictObject(Map.of(
                 "summary", strType(),
                 "stages", arrayOf(stageOutlineSchema)));
     }
 
-    private static Map<String, Object> stageDetailSchema() {
+    private static Map<String, Object> lessonDetailSchema() {
         Map<String, Object> sectionSchema = strictObject(Map.of(
                 "heading", strType(),
                 "paragraphs", arrayOf(strType()),
-                "takeaways", arrayOf(strType())));
+                "takeaways", arrayOf(strType()),
+                "subsections", arrayOf(strType()),
+                "examples", arrayOf(strType()),
+                "references", arrayOf(strType())));
         Map<String, Object> conceptSchema = strictObject(Map.of(
                 "term", strType(),
                 "formulaOrRule", strType(),
-                "example", strType()));
+                "example", strType(),
+                "relatedConcepts", arrayOf(strType()),
+                "difficulty", strType(),
+                "commonMistakes", arrayOf(strType())));
         Map<String, Object> trapSchema = strictObject(Map.of(
                 "trap", strType(),
-                "howToAvoid", strType()));
-        Map<String, Object> lessonSchema = strictObject(Map.of(
-                "title", strType(),
-                "estimatedMinutes", intType(),
+                "howToAvoid", strType(),
+                "relatedTopics", arrayOf(strType()),
+                "preventionTips", arrayOf(strType()),
+                "relatedSectionId", strType()));
+        return strictObject(Map.of(
                 "sections", arrayOf(sectionSchema),
                 "concepts", arrayOf(conceptSchema),
                 "examTraps", arrayOf(trapSchema)));
-        return strictObject(Map.of("lessons", arrayOf(lessonSchema)));
     }
 
     private static Map<String, Object> quizSchema() {

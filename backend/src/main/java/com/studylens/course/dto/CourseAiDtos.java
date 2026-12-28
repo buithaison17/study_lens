@@ -19,6 +19,13 @@ public final class CourseAiDtos {
             CourseDtos.CourseResponse course,
             String summary) {}
 
+    public record RoadmapProgressEvent(
+            int percent,
+            String phase,
+            String message,
+            int completedSteps,
+            int totalSteps) {}
+
     public record GenerateQuizRequest(
             String stageId,
             @NotBlank(message = "Tên chặng không được để trống.") String stageTitle,

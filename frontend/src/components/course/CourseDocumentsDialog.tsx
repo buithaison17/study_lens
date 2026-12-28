@@ -29,11 +29,19 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
+import {
+  Progress,
+  ProgressLabel,
+  ProgressValue,
+} from '@/components/ui/progress'
 import { Separator } from '@/components/ui/separator'
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import { ApiClientError } from '@/lib/apiClient'
-import { courseAiService } from '@/services/courseAiService'
+import {
+  courseAiService,
+  type RoadmapProgressEvent,
+} from '@/services/courseAiService'
 import {
   studyService,
   type CourseDocument,
@@ -88,23 +96,62 @@ export function CourseDocumentsDialog({
   const [localSyllabus, setLocalSyllabus] = useState(syllabusText)
   const [isDragging, setIsDragging] = useState(false)
   const [isUploading, setIsUploading] = useState(false)
+  const [uploadProgress, setUploadProgress] = useState<{
+    percent: number
+    label: string
+  } | null>(null)
   const [isGenerating, setIsGenerating] = useState(false)
+  const [roadmapProgress, setRoadmapProgress] =
+    useState<RoadmapProgressEvent | null>(null)
   const [pendingDeleteDoc, setPendingDeleteDoc] =
     useState<CourseDocument | null>(null)
   const [appliedNotice, setAppliedNotice] = useState<string | null>(null)
 
   const canGenerate = documents.length > 0
+  const isBusy = isUploading || isGenerating
+
+  function handleDialogOpenChange(nextOpen: boolean) {
+    if (!nextOpen && isBusy) return
+    onOpenChange(nextOpen)
+  }
 
   async function handleFileList(fileList: FileList | null) {
-    if (!fileList || fileList.length === 0) return
+    if (!fileList || fileList.length === 0 || isBusy) return
     const files = Array.from(fileList)
     setIsUploading(true)
     setAppliedNotice(null)
+    setUploadProgress({
+      percent: 0,
+      label: `Đang tải lên “${files[0].name}” (1/${files.length})…`,
+    })
 
     try {
-      for (const file of files) {
-        const uploaded = await studyService.uploadDocument(courseId, file)
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i]
+        const stepLabel = `(${i + 1}/${files.length})`
+        const uploaded = await studyService.uploadDocument(
+          courseId,
+          file,
+          (filePct) => {
+            const isExtracting = filePct >= 100
+            const sliceFraction = isExtracting ? 0.92 : (filePct / 100) * 0.9
+            const overallPct = Math.min(
+              99,
+              Math.round(((i + sliceFraction) / files.length) * 100),
+            )
+            setUploadProgress({
+              percent: overallPct,
+              label: isExtracting
+                ? `Đang trích xuất nội dung “${file.name}” ${stepLabel}…`
+                : `Đang tải lên “${file.name}” ${stepLabel}…`,
+            })
+          },
+        )
         onDocumentUploaded(uploaded)
+        setUploadProgress({
+          percent: Math.round(((i + 1) / files.length) * 100),
+          label: `Đã hoàn tất “${file.name}” ${stepLabel}`,
+        })
       }
       toast.success(`Đã tải lên ${files.length} tài liệu thành công.`)
     } catch (error) {
@@ -115,6 +162,7 @@ export function CourseDocumentsDialog({
       )
     } finally {
       setIsUploading(false)
+      setUploadProgress(null)
     }
   }
 
@@ -154,15 +202,25 @@ export function CourseDocumentsDialog({
   }
 
   async function handleGenerateRoadmap(replaceExisting: boolean) {
-    if (!canGenerate || isGenerating) return
+    if (!canGenerate || isBusy) return
     setIsGenerating(true)
     setAppliedNotice(null)
+    setRoadmapProgress({
+      percent: 2,
+      phase: 'init',
+      message: 'Đang kết nối tới hệ thống AI…',
+      completedSteps: 0,
+      totalSteps: 1,
+    })
     try {
-      const result = await courseAiService.generateRoadmap({
-        courseId,
-        syllabusText: localSyllabus.trim() || undefined,
-        replaceExisting,
-      })
+      const result = await courseAiService.generateRoadmapStream(
+        {
+          courseId,
+          syllabusText: localSyllabus.trim() || undefined,
+          replaceExisting,
+        },
+        (evt) => setRoadmapProgress(evt),
+      )
       onCourseUpdated(result.course)
       setAppliedNotice(result.summary)
       toast.success('AI đã tạo xong lộ trình học chi tiết!')
@@ -174,12 +232,13 @@ export function CourseDocumentsDialog({
       )
     } finally {
       setIsGenerating(false)
+      setRoadmapProgress(null)
     }
   }
 
   return (
     <>
-      <Dialog open={open} onOpenChange={onOpenChange}>
+      <Dialog open={open} onOpenChange={handleDialogOpenChange}>
         <DialogContent className="max-h-[88dvh] overflow-y-auto overscroll-contain sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle className="font-heading text-2xl">
@@ -243,6 +302,7 @@ export function CourseDocumentsDialog({
                           type="button"
                           variant="ghost"
                           size="sm"
+                          disabled={isBusy}
                           aria-label={`Tải xuống ${doc.name}`}
                           className="text-xs text-primary hover:bg-pillar-roadmap-bg/50 hover:text-primary"
                           onClick={() => void handleDownloadDocument(doc)}
@@ -254,6 +314,7 @@ export function CourseDocumentsDialog({
                           type="button"
                           variant="ghost"
                           size="icon-sm"
+                          disabled={isBusy}
                           aria-label={`Xóa ${doc.name}`}
                           className="text-muted-foreground hover:text-destructive"
                           onClick={() => setPendingDeleteDoc(doc)}
@@ -272,7 +333,7 @@ export function CourseDocumentsDialog({
             <div
               onDragOver={(e) => {
                 e.preventDefault()
-                setIsDragging(true)
+                if (!isBusy) setIsDragging(true)
               }}
               onDragLeave={() => setIsDragging(false)}
               onDrop={handleDrop}
@@ -309,7 +370,7 @@ export function CourseDocumentsDialog({
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={isUploading}
+                disabled={isBusy}
                 className="auth-pressable mt-1 bg-card font-medium"
                 onClick={() => fileInputRef.current?.click()}
               >
@@ -318,6 +379,22 @@ export function CourseDocumentsDialog({
               </Button>
             </div>
 
+            {uploadProgress ? (
+              <div
+                aria-live="polite"
+                className="rounded-xl border border-border bg-muted/40 px-4 py-3"
+              >
+                <Progress value={uploadProgress.percent} className="gap-2">
+                  <ProgressLabel className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
+                    {uploadProgress.label}
+                  </ProgressLabel>
+                  <ProgressValue className="text-xs font-semibold text-primary">
+                    {(_formatted, value) => `${value ?? 0}%`}
+                  </ProgressValue>
+                </Progress>
+              </div>
+            ) : null}
+
             <Field>
               <FieldLabel htmlFor="dialog-syllabus-paste">
                 Hoặc dán nhanh mục lục / đề cương ôn tập
@@ -325,6 +402,7 @@ export function CourseDocumentsDialog({
               <Textarea
                 id="dialog-syllabus-paste"
                 rows={3}
+                disabled={isGenerating}
                 value={localSyllabus}
                 placeholder="Mỗi dòng 1 chương hoặc chủ đề để AI chia chặng…"
                 className="bg-background"
@@ -342,7 +420,7 @@ export function CourseDocumentsDialog({
               <Button
                 type="button"
                 className="auth-pressable font-medium"
-                disabled={!canGenerate || isGenerating || isUploading}
+                disabled={!canGenerate || isBusy}
                 onClick={() => void handleGenerateRoadmap(true)}
               >
                 {isGenerating ? (
@@ -351,7 +429,7 @@ export function CourseDocumentsDialog({
                   <SparklesIcon data-icon="inline-start" aria-hidden="true" />
                 )}
                 {isGenerating
-                  ? 'AI đang phân tích & tạo lộ trình…'
+                  ? `Đang tạo lộ trình (${roadmapProgress?.percent ?? 0}%)…`
                   : 'AI tạo mới lộ trình'}
               </Button>
 
@@ -359,12 +437,31 @@ export function CourseDocumentsDialog({
                 type="button"
                 variant="outline"
                 className="auth-pressable bg-card font-medium"
-                disabled={!canGenerate || isGenerating || isUploading}
+                disabled={!canGenerate || isBusy}
                 onClick={() => void handleGenerateRoadmap(false)}
               >
                 Thêm chặng vào lộ trình cũ
               </Button>
             </div>
+
+            {roadmapProgress ? (
+              <div
+                aria-live="polite"
+                className="flex flex-col gap-2 rounded-xl border border-pillar-roadmap-fg/25 bg-pillar-roadmap-bg/35 px-4 py-3.5"
+              >
+                <Progress value={roadmapProgress.percent} className="gap-2">
+                  <ProgressLabel className="min-w-0 flex-1 text-xs font-medium text-pillar-roadmap-fg">
+                    {roadmapProgress.message}
+                  </ProgressLabel>
+                  <ProgressValue className="text-xs font-semibold text-pillar-roadmap-fg">
+                    {(_formatted, value) => `${value ?? 0}%`}
+                  </ProgressValue>
+                </Progress>
+                <p className="text-[11px] text-muted-foreground">
+                  Vui lòng giữ hộp thoại mở trong lúc AI biên soạn bài học chi tiết.
+                </p>
+              </div>
+            ) : null}
 
             {appliedNotice ? (
               <div className="auth-alert-enter">

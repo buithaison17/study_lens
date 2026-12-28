@@ -161,6 +161,63 @@ class RestOpenAiClientTest {
         assertThat(sentPayload.path("stream").asBoolean()).isFalse();
     }
 
+    @Test
+    void unwrapJsonIgnoresEchoedUserRequestContainingBracesAndExtractsValidJson() throws Exception {
+        String raw = """
+                <USER_REQUEST>Môn học: NestJS. Tài liệu:
+                @Module({ imports: [DatabaseModule], controllers: [AppController] })
+                export class AppModule {}
+                </USER_REQUEST>
+
+                ```json
+                {"sections": [{"heading": "1. AppModule và kiến trúc module"}]}
+                ```
+                """;
+
+        String extracted = RestOpenAiClient.unwrapJson(raw);
+        JsonNode parsed = MAPPER.readTree(extracted);
+        assertThat(parsed.path("sections").get(0).path("heading").asText())
+                .isEqualTo("1. AppModule và kiến trúc module");
+    }
+
+    @Test
+    void unwrapJsonHandlesThinkBlockAndProseBracesBeforeJson() throws Exception {
+        String raw = """
+                <thought>Sẽ giải thích cú pháp {decorators} trước khi tạo JSON.</thought>
+                Đây là JSON cho phần {module}:
+                {"summary": "OK", "stages": []}
+                """;
+
+        String extracted = RestOpenAiClient.unwrapJson(raw);
+        JsonNode parsed = MAPPER.readTree(extracted);
+        assertThat(parsed.path("summary").asText()).isEqualTo("OK");
+    }
+
+    @Test
+    void generateTextStripsEchoedUserRequestTags() throws Exception {
+        AtomicReference<String> capturedBody = new AtomicReference<>();
+        String baseUrl = startMockServer(
+                capturedBody,
+                """
+                {
+                  "object": "chat.completion",
+                  "choices": [
+                    {
+                      "message": {
+                        "role": "assistant",
+                        "content": "<USER_REQUEST>Hi</USER_REQUEST>\\n\\nXin chào bạn!"
+                      }
+                    }
+                  ]
+                }
+                """);
+
+        RestOpenAiClient client = new RestOpenAiClient(buildProps(baseUrl));
+        String reply = client.generateText("System prompt", List.of(Map.of("role", "user", "content", "Hi")));
+
+        assertThat(reply).isEqualTo("Xin chào bạn!");
+    }
+
     private String startMockServer(AtomicReference<String> capturedBody, String responseBody) throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/v1/responses", exchange -> {

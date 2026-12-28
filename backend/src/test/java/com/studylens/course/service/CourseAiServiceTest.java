@@ -24,15 +24,17 @@ import com.studylens.course.dto.CourseAiDtos.GenerateRoadmapRequest;
 import com.studylens.course.dto.CourseAiDtos.GenerateRoadmapResponse;
 import com.studylens.course.dto.CourseAiDtos.GeneratedEssayExercise;
 import com.studylens.course.dto.CourseAiDtos.GeneratedQuizQuestion;
+import com.studylens.course.dto.CourseAiDtos.RoadmapProgressEvent;
 import com.studylens.course.exception.CourseErrorCode;
 import com.studylens.course.exception.CourseException;
 import com.studylens.course.model.Course;
 import com.studylens.course.model.CourseDocumentMeta;
+import com.studylens.course.model.StageLesson;
 import com.studylens.course.model.StudyStage;
 import com.studylens.course.repository.CourseRepository;
 import java.time.Instant;
 import java.util.List;
-import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -56,7 +58,7 @@ class CourseAiServiceTest {
     private CourseAiService aiService;
     private Course sampleCourse;
 
-    private static final String OUTLINE_JSON = """
+    private static final String OUTLINE_TWO_LESSONS_JSON = """
             {
               "summary": "Lộ trình 1 chặng trọng tâm",
               "stages": [
@@ -65,38 +67,82 @@ class CourseAiServiceTest {
                   "summary": "Nắm vững quy luật cung cầu",
                   "estimatedMinutes": 45,
                   "keyPoints": ["Định nghĩa cầu", "Cân bằng thị trường"],
-                  "focusKeywords": ["cung cầu", "độ co giãn"]
+                  "focusKeywords": ["cung cầu", "độ co giãn"],
+                  "lessons": [
+                    {
+                      "title": "Bài 1.1: Quy luật cầu và đường cầu",
+                      "objective": "Hiểu cơ chế giá và lượng cầu",
+                      "estimatedMinutes": 25,
+                      "focusKeywords": ["quy luật cầu", "độ co giãn"]
+                    },
+                    {
+                      "title": "Bài 1.2: Cân bằng thị trường",
+                      "objective": "Phân tích trạng thái dư thừa và thiếu hụt",
+                      "estimatedMinutes": 20,
+                      "focusKeywords": ["cân bằng thị trường", "giá trần"]
+                    }
+                  ]
                 }
               ]
             }
             """;
 
-    private static final String STAGE_DETAIL_JSON = """
+    private static final String OUTLINE_SINGLE_LESSON_JSON = """
             {
-              "lessons": [
+              "summary": "Lộ trình 1 chặng trọng tâm",
+              "stages": [
                 {
-                  "title": "Bài 1: Quy luật cầu",
-                  "estimatedMinutes": 20,
-                  "sections": [
+                  "title": "Chặng 1: Cung và Cầu",
+                  "summary": "Nắm vững quy luật cung cầu",
+                  "estimatedMinutes": 45,
+                  "keyPoints": ["Định nghĩa cầu"],
+                  "focusKeywords": ["cung cầu"],
+                  "lessons": [
                     {
-                      "heading": "Khái niệm",
-                      "paragraphs": ["Giá tăng làm lượng cầu giảm."],
-                      "takeaways": ["Phân biệt di chuyển và dịch chuyển"]
-                    }
-                  ],
-                  "concepts": [
-                    {
-                      "term": "Độ co giãn",
-                      "formulaOrRule": "Ed = %dQ / %dP",
-                      "example": "Giá tăng 10%, lượng cầu giảm 20%"
-                    }
-                  ],
-                  "examTraps": [
-                    {
-                      "trap": "Nhầm dịch chuyển đường cầu",
-                      "howToAvoid": "Giá của chính hàng hóa chỉ gây di chuyển dọc đường cầu"
+                      "title": "Bài 1: Quy luật cầu",
+                      "objective": "Hiểu quy luật cầu",
+                      "estimatedMinutes": 25,
+                      "focusKeywords": ["quy luật cầu"]
                     }
                   ]
+                }
+              ]
+            }
+            """;
+
+    private static final String LESSON_DETAIL_JSON = """
+            {
+              "sections": [
+                {
+                  "heading": "1. Bản chất quy luật cầu",
+                  "paragraphs": [
+                    "Khi các yếu tố khác không đổi, giá tăng làm lượng cầu giảm.",
+                    "Đường cầu dốc xuống từ trái sang phải do hiệu ứng thay thế và hiệu ứng thu nhập.",
+                    "Cần phân biệt rõ sự di chuyển dọc đường cầu với dịch chuyển toàn bộ đường cầu."
+                  ],
+                  "takeaways": ["Phân biệt di chuyển và dịch chuyển", "Giá tỷ lệ nghịch với lượng cầu"],
+                  "subsections": ["Hiệu ứng thay thế: người tiêu dùng chuyển sang hàng hóa rẻ hơn."],
+                  "examples": ["Ví dụ: Giá cà phê tăng 20% khiến lượng mua giảm 15%."],
+                  "references": ["chuong1.pdf"]
+                }
+              ],
+              "concepts": [
+                {
+                  "term": "Độ co giãn của cầu theo giá",
+                  "formulaOrRule": "Ed = %dQ / %dP",
+                  "example": "Giá tăng 10%, lượng cầu giảm 20% => Ed = -2",
+                  "relatedConcepts": ["Tổng doanh thu"],
+                  "difficulty": "basic",
+                  "commonMistakes": ["Bỏ quên dấu âm hoặc nhầm với độ dốc đường cầu"]
+                }
+              ],
+              "examTraps": [
+                {
+                  "trap": "Nhầm dịch chuyển đường cầu khi giá hàng hóa đó thay đổi",
+                  "howToAvoid": "Giá của chính hàng hóa chỉ gây di chuyển dọc đường cầu",
+                  "relatedTopics": ["Cân bằng thị trường"],
+                  "preventionTips": ["Kiểm tra xem biến thay đổi nằm trên trục tung hay ngoài mô hình"],
+                  "relatedSectionId": "1. Bản chất quy luật cầu"
                 }
               ]
             }
@@ -112,26 +158,40 @@ class CourseAiServiceTest {
     }
 
     @Test
-    void generateRoadmapUsesTwoPhaseOutlineAndPerStageDetailWithoutMapForShortDoc() {
+    void generateRoadmapGeneratesPerLessonDeepDetailAndSanitizesDuplicatePrefixes() {
         when(courseService.findOwnedCourse("u-1", "c-1")).thenReturn(sampleCourse);
         when(courseRepository.save(any(Course.class))).thenAnswer(inv -> inv.getArgument(0));
         when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("StudyRoadmapOutline"), anyMap()))
-                .thenReturn(OUTLINE_JSON);
-        when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("StudyStageDetail"), anyMap()))
-                .thenReturn(STAGE_DETAIL_JSON);
+                .thenReturn(OUTLINE_TWO_LESSONS_JSON);
+        when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("StudyLessonDetail"), anyMap()))
+                .thenReturn(LESSON_DETAIL_JSON);
 
         GenerateRoadmapResponse res = aiService.generateRoadmap("u-1", "c-1", new GenerateRoadmapRequest(null, true));
 
         assertThat(res.summary()).isEqualTo("Lộ trình 1 chặng trọng tâm");
         assertThat(res.course().stages()).hasSize(1);
-        assertThat(res.course().stages().get(0).getLessons()).hasSize(1);
-        assertThat(res.course().stages().get(0).getLessons().get(0).getConcepts()).hasSize(1);
+        StudyStage stage = res.course().stages().get(0);
+        assertThat(stage.getTitle()).isEqualTo("Cung và Cầu");
+        assertThat(stage.getLessons()).hasSize(2);
+        assertThat(stage.getLessons().get(0).getTitle()).isEqualTo("Quy luật cầu và đường cầu");
+        assertThat(stage.getLessons().get(1).getTitle()).isEqualTo("Cân bằng thị trường");
+
+        StageLesson firstLesson = stage.getLessons().get(0);
+        assertThat(firstLesson.getSections()).hasSize(1);
+        assertThat(firstLesson.getSections().get(0).paragraphs()).hasSize(3);
+        assertThat(firstLesson.getSections().get(0).subsections()).hasSize(1);
+        assertThat(firstLesson.getSections().get(0).examples()).hasSize(1);
+        assertThat(firstLesson.getSections().get(0).references()).containsExactly("chuong1.pdf");
+        assertThat(firstLesson.getConcepts().get(0).commonMistakes()).hasSize(1);
+        assertThat(firstLesson.getExamTraps().get(0).preventionTips()).hasSize(1);
+
+        verify(openAiClient, times(2)).generateStructuredJson(anyString(), anyString(), eq("StudyLessonDetail"), anyMap());
         verify(openAiClient, never()).generateText(anyString(), anyList());
         verify(courseService).recordTodayActivity("u-1");
     }
 
     @Test
-    void generateRoadmapMapsChunksBeforeOutlineAndDetailForLongDocuments() {
+    void generateRoadmapMapsChunksBeforeOutlineAndPerLessonDetailForLongDocuments() {
         String longDocText = ("Chương 1 Cung cầu và cân bằng thị trường. " + "Nội dung chi tiết cung cầu. ".repeat(220) + "\n\n")
                 + ("Chương 2 Độ co giãn của cầu theo giá Ed. " + "Phân tích độ co giãn và doanh thu. ".repeat(220) + "\n\n")
                 + ("Chương 3 Cấu trúc thị trường độc quyền. " + "Doanh thu cận biên và chi phí cận biên. ".repeat(220));
@@ -144,15 +204,14 @@ class CourseAiServiceTest {
         when(courseRepository.save(any(Course.class))).thenAnswer(inv -> inv.getArgument(0));
         when(openAiClient.generateText(anyString(), anyList())).thenReturn("- Tóm tắt chunk ngắn gọn về cung cầu và độ co giãn.");
         when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("StudyRoadmapOutline"), anyMap()))
-                .thenReturn(OUTLINE_JSON);
-        when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("StudyStageDetail"), anyMap()))
-                .thenReturn(STAGE_DETAIL_JSON);
+                .thenReturn(OUTLINE_SINGLE_LESSON_JSON);
+        when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("StudyLessonDetail"), anyMap()))
+                .thenReturn(LESSON_DETAIL_JSON);
 
         GenerateRoadmapResponse res = aiService.generateRoadmap("u-1", "c-long", new GenerateRoadmapRequest(null, true));
 
         assertThat(res.course().stages()).hasSize(1);
         assertThat(res.course().stages().get(0).getLessons()).hasSize(1);
-        // Long doc (>12k chars) triggers Map summaries via generateText before Outline
         verify(openAiClient, times(new DocumentChunker().chunkDocuments(null, longCourse.getDocuments()).size()))
                 .generateText(anyString(), anyList());
         ArgumentCaptor<String> outlinePromptCaptor = ArgumentCaptor.forClass(String.class);
@@ -161,20 +220,112 @@ class CourseAiServiceTest {
     }
 
     @Test
-    void generateRoadmapRetriesOnceOnMalformedStageDetailJson() {
+    void generateRoadmapParsesLenientJsonWithTrailingCommaAndRawNewlines() {
         when(courseService.findOwnedCourse("u-1", "c-1")).thenReturn(sampleCourse);
         when(courseRepository.save(any(Course.class))).thenAnswer(inv -> inv.getArgument(0));
         when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("StudyRoadmapOutline"), anyMap()))
-                .thenReturn(OUTLINE_JSON);
-        when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("StudyStageDetail"), anyMap()))
+                .thenReturn(OUTLINE_SINGLE_LESSON_JSON);
+        when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("StudyLessonDetail"), anyMap()))
+                .thenReturn("{\n"
+                        + "  \"sections\": [\n"
+                        + "    {\n"
+                        + "      \"heading\": \"1. Ví dụ code\",\n"
+                        + "      \"paragraphs\": [\"Đoạn có xuống dòng thô:\nconst x = 1;\"],\n"
+                        + "      \"takeaways\": [\"Ý chính\",],\n"
+                        + "      \"subsections\": [],\n"
+                        + "      \"examples\": [],\n"
+                        + "      \"references\": [],\n"
+                        + "    },\n"
+                        + "  ],\n"
+                        + "  \"concepts\": [],\n"
+                        + "  \"examTraps\": [],\n"
+                        + "}");
+
+        GenerateRoadmapResponse res = aiService.generateRoadmap("u-1", "c-1", new GenerateRoadmapRequest(null, true));
+
+        assertThat(res.course().stages()).hasSize(1);
+        assertThat(res.course().stages().get(0).getLessons().get(0).getSections()).hasSize(1);
+    }
+
+    @Test
+    void generateRoadmapRetriesOnceOnMalformedOutlineJson() {
+        when(courseService.findOwnedCourse("u-1", "c-1")).thenReturn(sampleCourse);
+        when(courseRepository.save(any(Course.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("StudyRoadmapOutline"), anyMap()))
+                .thenReturn("not valid json")
+                .thenReturn(OUTLINE_SINGLE_LESSON_JSON);
+        when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("StudyLessonDetail"), anyMap()))
+                .thenReturn(LESSON_DETAIL_JSON);
+
+        GenerateRoadmapResponse res = aiService.generateRoadmap("u-1", "c-1", new GenerateRoadmapRequest(null, true));
+
+        assertThat(res.course().stages()).hasSize(1);
+        verify(openAiClient, times(2)).generateStructuredJson(anyString(), anyString(), eq("StudyRoadmapOutline"), anyMap());
+    }
+
+    @Test
+    void generateRoadmapEmitsMonotonicProgressEventsUpTo100Percent() {
+        when(courseService.findOwnedCourse("u-1", "c-1")).thenReturn(sampleCourse);
+        when(courseRepository.save(any(Course.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("StudyRoadmapOutline"), anyMap()))
+                .thenReturn(OUTLINE_TWO_LESSONS_JSON);
+        when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("StudyLessonDetail"), anyMap()))
+                .thenReturn(LESSON_DETAIL_JSON);
+
+        List<RoadmapProgressEvent> events = new CopyOnWriteArrayList<>();
+        GenerateRoadmapResponse res = aiService.generateRoadmap(
+                "u-1", "c-1", new GenerateRoadmapRequest(null, true), events::add);
+
+        assertThat(res.course().stages()).hasSize(1);
+        assertThat(events).isNotEmpty();
+        assertThat(events.get(0).percent()).isGreaterThan(0);
+        assertThat(events.get(events.size() - 1).percent()).isEqualTo(100);
+        for (int i = 1; i < events.size(); i++) {
+            assertThat(events.get(i).percent()).isGreaterThanOrEqualTo(events.get(i - 1).percent());
+        }
+        assertThat(events).extracting(RoadmapProgressEvent::phase).contains("outline", "lessons", "complete");
+    }
+
+    @Test
+    void generateRoadmapRetriesOnceOnMalformedLessonDetailJson() {
+        when(courseService.findOwnedCourse("u-1", "c-1")).thenReturn(sampleCourse);
+        when(courseRepository.save(any(Course.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("StudyRoadmapOutline"), anyMap()))
+                .thenReturn(OUTLINE_SINGLE_LESSON_JSON);
+        when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("StudyLessonDetail"), anyMap()))
                 .thenReturn("{truncated json")
-                .thenReturn(STAGE_DETAIL_JSON);
+                .thenReturn(LESSON_DETAIL_JSON);
 
         GenerateRoadmapResponse res = aiService.generateRoadmap("u-1", "c-1", new GenerateRoadmapRequest(null, true));
 
         assertThat(res.course().stages()).hasSize(1);
         assertThat(res.course().stages().get(0).getLessons()).hasSize(1);
-        verify(openAiClient, times(2)).generateStructuredJson(anyString(), anyString(), eq("StudyStageDetail"), anyMap());
+        verify(openAiClient, times(2)).generateStructuredJson(anyString(), anyString(), eq("StudyLessonDetail"), anyMap());
+    }
+
+    @Test
+    void generateRoadmapPreservesRateLimitErrorAndExistingStagesWhenParallelLessonFails() {
+        StudyStage existingStage = new StudyStage("stg_old", "Chặng cũ", false, "Tóm tắt cũ", 30, List.of(), List.of());
+        sampleCourse.setStages(List.of(existingStage));
+        when(courseService.findOwnedCourse("u-1", "c-1")).thenReturn(sampleCourse);
+        when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("StudyRoadmapOutline"), anyMap()))
+                .thenReturn(OUTLINE_TWO_LESSONS_JSON);
+        when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("StudyLessonDetail"), anyMap()))
+                .thenThrow(new CourseException(
+                        CourseErrorCode.AI_RATE_LIMITED,
+                        HttpStatus.TOO_MANY_REQUESTS,
+                        "Hệ thống AI đang quá tải."));
+
+        assertThatThrownBy(() -> aiService.generateRoadmap("u-1", "c-1", new GenerateRoadmapRequest(null, true)))
+                .isInstanceOf(CourseException.class)
+                .satisfies(ex -> {
+                    CourseException ce = (CourseException) ex;
+                    assertThat(ce.getCode()).isEqualTo(CourseErrorCode.AI_RATE_LIMITED);
+                    assertThat(ce.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+                });
+
+        assertThat(existingStage.getDeletedAt()).isNull();
+        verify(courseRepository, never()).save(any());
     }
 
     @Test

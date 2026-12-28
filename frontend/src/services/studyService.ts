@@ -16,6 +16,9 @@ export interface LessonSection {
   heading: string
   paragraphs: string[]
   takeaways: string[]
+  subsections?: string[]
+  examples?: string[]
+  references?: string[]
 }
 
 export interface LessonConcept {
@@ -23,12 +26,18 @@ export interface LessonConcept {
   term: string
   formulaOrRule: string
   example: string
+  relatedConcepts?: string[]
+  difficulty?: 'basic' | 'advanced'
+  commonMistakes?: string[]
 }
 
 export interface LessonExamTrap {
   id: string
   trap: string
   howToAvoid: string
+  relatedTopics?: string[]
+  preventionTips?: string[]
+  relatedSectionId?: string
 }
 
 export interface StageLesson {
@@ -400,12 +409,23 @@ export const studyService = {
     return data
   },
 
-  async uploadDocument(courseId: string, file: File): Promise<CourseDocument> {
+  async uploadDocument(
+    courseId: string,
+    file: File,
+    onProgress?: (percent: number) => void,
+  ): Promise<CourseDocument> {
     const formData = new FormData()
     formData.append('file', file)
     const { data } = await apiClient.post<CourseDocument>(
       `/api/v1/courses/${encodeURIComponent(courseId)}/documents`,
       formData,
+      {
+        onUploadProgress(event) {
+          if (!onProgress || !event.total) return
+          const pct = Math.min(100, Math.round((event.loaded * 100) / event.total))
+          onProgress(pct)
+        },
+      },
     )
     return data
   },
@@ -476,4 +496,21 @@ export const studyService = {
     const { data } = await apiClient.post<string[]>('/api/v1/courses/activity')
     return data
   },
+}
+
+const STAGE_PREFIX_RE =
+  /^\s*(?:Chặng|Chương|Phần|Stage|Module)\s*\d+\s*[:\-–—.]\s*/iu
+const LESSON_PREFIX_RE =
+  /^\s*(?:Bài(?:\s*học)?|Lesson)\s*\d+(?:\.\d+)?\s*[:\-–—.]\s*/iu
+
+export function cleanStageTitle(title: string): string {
+  const trimmed = title.trim()
+  const cleaned = trimmed.replace(STAGE_PREFIX_RE, '').trim()
+  return cleaned || trimmed
+}
+
+export function cleanLessonTitle(title: string): string {
+  const trimmed = title.trim()
+  const cleaned = trimmed.replace(LESSON_PREFIX_RE, '').trim()
+  return cleaned || trimmed
 }

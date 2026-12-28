@@ -36,18 +36,27 @@ public class StageLesson {
             String id,
             String heading,
             List<String> paragraphs,
-            List<String> takeaways) {}
+            List<String> takeaways,
+            List<String> subsections,
+            List<String> examples,
+            List<String> references) {}
 
     public record LessonConcept(
             String id,
             String term,
             String formulaOrRule,
-            String example) {}
+            String example,
+            List<String> relatedConcepts,
+            String difficulty,
+            List<String> commonMistakes) {}
 
     public record LessonExamTrap(
             String id,
             String trap,
-            String howToAvoid) {}
+            String howToAvoid,
+            List<String> relatedTopics,
+            List<String> preventionTips,
+            String relatedSectionId) {}
 
     public String getId() { return id; }
     public void setId(String id) { this.id = id; }

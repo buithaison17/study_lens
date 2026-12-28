@@ -18,6 +18,7 @@ backend/bin/
 shoplite/
 
 # OS & editor artifacts
+.idea/
 .DS_Store
 Thumbs.db
 *.log

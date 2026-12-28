@@ -10,6 +10,7 @@ import {
   XIcon,
 } from 'lucide-react'
 import { toast } from 'sonner'
+import { RichBlockText } from '@/components/course/RichText'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -309,13 +310,20 @@ export function AiTutorSheet({
           <div
             key={msg.id}
             className={cn(
-              'max-w-[86%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-line',
+              'max-w-[86%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed',
               msg.role === 'user'
-                ? 'self-end rounded-br-sm bg-primary text-primary-foreground'
+                ? 'self-end rounded-br-sm bg-primary text-primary-foreground whitespace-pre-line'
                 : 'self-start rounded-bl-sm bg-muted text-foreground',
             )}
           >
-            {msg.content}
+            {msg.role === 'assistant' ? (
+              <RichBlockText
+                text={msg.content}
+                paragraphClassName="text-sm leading-relaxed text-foreground"
+              />
+            ) : (
+              msg.content
+            )}
           </div>
         ))}
 

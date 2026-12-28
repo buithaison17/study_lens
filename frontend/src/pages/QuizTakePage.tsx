@@ -26,6 +26,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
+import { InlineRichText } from '@/components/course/RichText'
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
 import {
@@ -384,10 +385,12 @@ export function QuizTakePage() {
                       >
                         <div className="flex min-w-0 flex-1 flex-col gap-1">
                           <span className="font-semibold text-foreground">
-                            Câu {item.questionNumber}: {item.prompt}
+                            Câu {item.questionNumber}:{' '}
+                            <InlineRichText text={item.prompt} />
                           </span>
                           <span className="leading-relaxed text-pillar-essay-fg">
-                            Cần ôn kỹ: {item.explanation}
+                            Cần ôn kỹ:{' '}
+                            <InlineRichText text={item.explanation} />
                           </span>
                         </div>
                         <Button
@@ -432,7 +435,7 @@ export function QuizTakePage() {
                     <span className="mr-2 inline-flex rounded-md bg-pillar-quiz-bg px-2 py-0.5 text-xs font-bold text-pillar-quiz-fg tabular-nums">
                       Câu {idx + 1}
                     </span>
-                    {q.prompt}
+                    <InlineRichText text={q.prompt} />
                   </h2>
 
                   {submitted ? (
@@ -492,7 +495,9 @@ export function QuizTakePage() {
                         >
                           {String.fromCharCode(65 + optIdx)}
                         </span>
-                        <span className="flex-1 leading-relaxed">{opt}</span>
+                        <span className="flex-1 leading-relaxed">
+                          <InlineRichText text={opt} />
+                        </span>
                       </button>
                     )
                   })}
@@ -503,7 +508,7 @@ export function QuizTakePage() {
                     <span className="font-semibold text-foreground">
                       Giải thích:{' '}
                     </span>
-                    {q.explanation}
+                    <InlineRichText text={q.explanation} />
                   </p>
                 ) : null}
               </article>

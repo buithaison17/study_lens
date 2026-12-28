@@ -94,7 +94,7 @@ export const apiClient = axios.create({
 
 let inFlightRefresh: Promise<boolean> | null = null
 
-async function refreshSessionTokens(): Promise<boolean> {
+export async function refreshSessionTokens(): Promise<boolean> {
   if (inFlightRefresh) return inFlightRefresh
 
   inFlightRefresh = (async () => {
