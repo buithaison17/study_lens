@@ -9,6 +9,8 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
+import { toast } from 'sonner'
+import { ApiClientError } from '@/lib/apiClient'
 import {
   saveActiveQuizSession,
   type ActiveQuizSession,
@@ -80,8 +82,10 @@ export function CourseQuizGenerator({
   async function handleGenerateAndStart() {
     setIsGenerating(true)
     try {
+      const matchedStage = stages.find((s) => s.title === selectedStage)
       const questions = await courseAiService.generateQuiz({
-        courseName,
+        courseId,
+        stageId: matchedStage?.id,
         stageTitle: selectedStage,
         count,
         difficulty,
@@ -96,6 +100,12 @@ export function CourseQuizGenerator({
       navigate(`/courses/${encodeURIComponent(courseId)}/quiz`, {
         state: { session },
       })
+    } catch (error) {
+      toast.error(
+        error instanceof ApiClientError
+          ? error.message
+          : 'Không thể tạo bộ Quiz bằng AI lúc này.',
+      )
     } finally {
       setIsGenerating(false)
     }

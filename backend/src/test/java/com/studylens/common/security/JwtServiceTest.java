@@ -21,7 +21,9 @@ class JwtServiceTest {
                 new AppProperties.Jwt(secret, accessMs, 604800000L),
                 new AppProperties.Cookie("studylens_refresh_token", false, "Lax", ""),
                 new AppProperties.Google("test-client-id"),
-                new AppProperties.PasswordReset(15L));
+                new AppProperties.PasswordReset(15L),
+                new AppProperties.OpenAi("", "https://api.openai.com/v1", "gpt-5.4-mini", 60),
+                new AppProperties.Upload(15_728_640L, 60_000));
     }
 
     @Test

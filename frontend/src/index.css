@@ -248,6 +248,22 @@
   }
 }
 
+.chatbox-pop-enter {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  transform-origin: bottom right;
+  transition:
+    opacity var(--duration-reveal) var(--ease-out-ui),
+    transform var(--duration-reveal) var(--ease-out-ui);
+}
+
+@starting-style {
+  .chatbox-pop-enter {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+}
+
 .auth-pressable {
   transition:
     transform var(--duration-press) var(--ease-out-ui),
@@ -268,6 +284,7 @@
 @media (prefers-reduced-motion: reduce) {
   .auth-view-enter,
   .auth-alert-enter,
+  .chatbox-pop-enter,
   .auth-pressable,
   .bento-tile-hover {
     transition: none;

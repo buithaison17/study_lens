@@ -3,6 +3,8 @@ package com.studylens.common.exception;
 import com.studylens.auth.exception.AuthErrorCode;
 import com.studylens.auth.exception.AuthException;
 import com.studylens.common.dto.ApiErrorResponse;
+import com.studylens.course.exception.CourseErrorCode;
+import com.studylens.course.exception.CourseException;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -15,6 +17,7 @@ import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
@@ -29,6 +32,26 @@ public class GlobalExceptionHandler {
                 Instant.now(),
                 null);
         return ResponseEntity.status(ex.getStatus()).body(body);
+    }
+
+    @ExceptionHandler(CourseException.class)
+    public ResponseEntity<ApiErrorResponse> handleCourseException(CourseException ex) {
+        ApiErrorResponse body = new ApiErrorResponse(
+                ex.getCode().name(),
+                ex.getMessage(),
+                Instant.now(),
+                null);
+        return ResponseEntity.status(ex.getStatus()).body(body);
+    }
+
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public ResponseEntity<ApiErrorResponse> handleMaxUploadSize(MaxUploadSizeExceededException ex) {
+        ApiErrorResponse body = new ApiErrorResponse(
+                CourseErrorCode.FILE_TOO_LARGE.name(),
+                "Dung lượng tệp vượt quá giới hạn cho phép (tối đa 15MB).",
+                Instant.now(),
+                null);
+        return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE).body(body);
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)

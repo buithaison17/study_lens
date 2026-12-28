@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   Link,
   useLocation,
@@ -6,6 +6,7 @@ import {
   useSearchParams,
 } from 'react-router-dom'
 import { cn } from 'cn'
+import { toast } from 'sonner'
 import {
   AlertTriangleIcon,
   ArrowLeftIcon,
@@ -35,12 +36,13 @@ import {
   EmptyTitle,
 } from '@/components/ui/empty'
 import { Separator } from '@/components/ui/separator'
-import { authService } from '@/services/authService'
+import { Spinner } from '@/components/ui/spinner'
+import { ApiClientError } from '@/lib/apiClient'
 import type {
   GeneratedQuizQuestion,
   QuizDifficulty,
 } from '@/services/courseAiService'
-import { studyService } from '@/services/studyService'
+import { studyService, type StudySubject } from '@/services/studyService'
 
 export interface ActiveQuizSession {
   courseId: string
@@ -83,12 +85,45 @@ export function QuizTakePage() {
   const [searchParams] = useSearchParams()
   const attemptId = searchParams.get('attempt')
 
-  const user = authService.getCurrentUser()
-  const userId = user?.id ?? 'guest'
-  const workspace = studyService.getWorkspace(userId)
-  const subject = workspace.subjects.find((s) => s.id === courseId)
+  const [subject, setSubject] = useState<StudySubject | null>(null)
+  const [isLoading, setIsLoading] = useState(() => Boolean(courseId))
+  const [answers, setAnswers] = useState<Record<string, number>>({})
+  const [submitted, setSubmitted] = useState<boolean>(false)
+  const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false)
 
-  // Support opening either a saved historical attempt (?attempt=...) or a freshly generated quiz
+  useEffect(() => {
+    if (!courseId) return
+    let active = true
+    studyService
+      .getCourse(courseId)
+      .then((data) => {
+        if (!active) return
+        setSubject(data)
+        if (attemptId) {
+          const attempt = data.quizHistory?.find((h) => h.id === attemptId)
+          if (attempt) {
+            const initial: Record<string, number> = {}
+            attempt.questions.forEach((q, idx) => {
+              if (q.selectedIndex >= 0) {
+                initial[`${attempt.id}_q_${idx}`] = q.selectedIndex
+              }
+            })
+            setAnswers(initial)
+            setSubmitted(true)
+          }
+        }
+      })
+      .catch(() => {
+        if (active) setSubject(null)
+      })
+      .finally(() => {
+        if (active) setIsLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [courseId, attemptId])
+
   const historicalAttempt = attemptId
     ? subject?.quizHistory?.find((h) => h.id === attemptId) ?? null
     : null
@@ -110,18 +145,16 @@ export function QuizTakePage() {
       }
     : (stateSession ?? readActiveQuizSession(courseId))
 
-  const [answers, setAnswers] = useState<Record<string, number>>(() => {
-    if (!historicalAttempt) return {}
-    const initial: Record<string, number> = {}
-    historicalAttempt.questions.forEach((q, idx) => {
-      if (q.selectedIndex >= 0) {
-        initial[`${historicalAttempt.id}_q_${idx}`] = q.selectedIndex
-      }
-    })
-    return initial
-  })
-  const [submitted, setSubmitted] = useState<boolean>(Boolean(historicalAttempt))
-  const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false)
+  if (isLoading) {
+    return (
+      <div className="flex min-h-dvh items-center justify-center bg-background">
+        <div className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Spinner className="size-4" />
+          <span>Đang tải bộ đề Quiz…</span>
+        </div>
+      </div>
+    )
+  }
 
   if (!subject || !activeSession || activeSession.questions.length === 0) {
     return (
@@ -191,23 +224,32 @@ export function QuizTakePage() {
     })
   }
 
-  function handleConfirmSubmit() {
+  async function handleConfirmSubmit() {
     if (!subject || !activeSession) return
     setConfirmSubmitOpen(false)
     setSubmitted(true)
-    studyService.saveQuizAttempt(userId, subject.id, {
-      stageTitle: activeSession.stageTitle,
-      difficulty: activeSession.difficulty,
-      score,
-      totalQuestions: questions.length,
-      questions: questions.map((q) => ({
-        prompt: q.prompt,
-        options: q.options,
-        correctIndex: q.correctIndex,
-        selectedIndex: answers[q.id] ?? -1,
-        explanation: q.explanation,
-      })),
-    })
+    try {
+      await studyService.saveQuizAttempt(subject.id, {
+        stageTitle: activeSession.stageTitle,
+        difficulty: activeSession.difficulty,
+        score,
+        totalQuestions: questions.length,
+        questions: questions.map((q) => ({
+          prompt: q.prompt,
+          options: q.options,
+          correctIndex: q.correctIndex,
+          selectedIndex: answers[q.id] ?? -1,
+          explanation: q.explanation,
+        })),
+      })
+      toast.success('Đã lưu kết quả Quiz vào lịch sử khóa học.')
+    } catch (error) {
+      toast.error(
+        error instanceof ApiClientError
+          ? error.message
+          : 'Đã chấm bài nhưng chưa lưu được vào máy chủ.',
+      )
+    }
     window.scrollTo({
       top: 0,
       behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches

@@ -1,7 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { cn } from 'cn'
 import { BookOpenIcon, PlusIcon, RouteIcon, UsersIcon } from 'lucide-react'
+import { toast } from 'sonner'
 import { BentoFocusHero } from '@/components/dashboard/BentoFocusHero'
 import { BentoSpacesColumn } from '@/components/dashboard/BentoSpacesColumn'
 import { BentoStreakTile } from '@/components/dashboard/BentoStreakTile'
@@ -18,12 +19,15 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from '@/components/ui/empty'
-import { authService } from '@/services/authService'
+import { Skeleton } from '@/components/ui/skeleton'
+import { ApiClientError } from '@/lib/apiClient'
 import {
   getDaysUntilExam,
   studyService,
+  type CreateSubjectInput,
   type StudyWorkspaceData,
 } from '@/services/studyService'
+import { useAuthStore } from '@/stores/useAuthStore'
 
 function getTimeGreeting(): string {
   const hour = new Date().getHours()
@@ -41,18 +45,43 @@ function getTodayFormatted(): string {
   }).format(new Date())
 }
 
+function getErrorMessage(error: unknown, fallback: string): string {
+  return error instanceof ApiClientError ? error.message : fallback
+}
+
 export function DashboardPage() {
   const [searchParams, setSearchParams] = useSearchParams()
-  const user = authService.getCurrentUser()
-  const userId = user?.id ?? 'guest'
+  const user = useAuthStore((s) => s.user)
 
-  const [workspace, setWorkspace] = useState<StudyWorkspaceData>(() =>
-    studyService.getWorkspace(userId),
-  )
+  const [workspace, setWorkspace] = useState<StudyWorkspaceData>({
+    subjects: [],
+    activeDates: [],
+  })
+  const [isLoading, setIsLoading] = useState(true)
   const [createDialogOpen, setCreateDialogOpen] = useState(false)
 
   const currentView = searchParams.get('view') ?? 'overview'
   const isCreateOpen = createDialogOpen || searchParams.get('create') === '1'
+
+  useEffect(() => {
+    let active = true
+    studyService
+      .getWorkspace()
+      .then((data) => {
+        if (!active) return
+        setWorkspace(data)
+      })
+      .catch((error) => {
+        if (!active) return
+        toast.error(getErrorMessage(error, 'Không thể tải danh sách môn học.'))
+      })
+      .finally(() => {
+        if (active) setIsLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [])
 
   function handleCreateDialogOpenChange(nextOpen: boolean) {
     setCreateDialogOpen(nextOpen)
@@ -80,27 +109,72 @@ export function DashboardPage() {
     return null
   })()
 
-  const allDone = hasSubjects && nextPriority === null
+  const hasAnyStage = workspace.subjects.some((s) => s.stages.length > 0)
+  const needsRoadmapCourse =
+    hasSubjects && !hasAnyStage ? workspace.subjects[0] : null
+  const allDone = hasSubjects && hasAnyStage && nextPriority === null
 
-  function handleCreateSubject(input: {
-    name: string
-    examDate?: string
-    goalNote?: string
-    stages: string[]
-  }) {
-    setWorkspace(studyService.createSubject(userId, input))
+  async function handleCreateSubject(input: CreateSubjectInput) {
+    try {
+      const created = await studyService.createSubject(input)
+      setWorkspace((prev) => ({
+        ...prev,
+        subjects: [created, ...prev.subjects],
+      }))
+      toast.success(`Đã tạo môn học “${created.name}”.`)
+    } catch (error) {
+      toast.error(getErrorMessage(error, 'Không thể tạo môn học lúc này.'))
+      throw error
+    }
   }
 
-  function handleSeedSample() {
-    setWorkspace(studyService.seedSampleSubject(userId))
+  async function handleSeedSample() {
+    try {
+      const created = await studyService.seedSampleSubject()
+      setWorkspace((prev) => ({
+        ...prev,
+        subjects: [created, ...prev.subjects],
+      }))
+      toast.success(`Đã thêm môn học mẫu “${created.name}”.`)
+    } catch (error) {
+      toast.error(getErrorMessage(error, 'Không thể tạo môn học mẫu lúc này.'))
+    }
   }
 
-  function handleDeleteSubject(subjectId: string) {
-    setWorkspace(studyService.deleteSubject(userId, subjectId))
+  async function handleDeleteSubject(subjectId: string) {
+    try {
+      await studyService.deleteSubject(subjectId)
+      setWorkspace((prev) => ({
+        ...prev,
+        subjects: prev.subjects.filter((s) => s.id !== subjectId),
+      }))
+      toast.success('Đã xóa môn học.')
+    } catch (error) {
+      toast.error(getErrorMessage(error, 'Không thể xóa môn học lúc này.'))
+    }
   }
 
-  function handleToggleStage(subjectId: string, stageId: string) {
-    setWorkspace(studyService.toggleStage(userId, subjectId, stageId))
+  async function handleToggleStage(subjectId: string, stageId: string) {
+    const targetSubject = workspace.subjects.find((s) => s.id === subjectId)
+    const targetStage = targetSubject?.stages.find((st) => st.id === stageId)
+    if (!targetStage) return
+
+    try {
+      const updatedCourse = await studyService.toggleStage(
+        subjectId,
+        stageId,
+        !targetStage.completed,
+      )
+      const refreshed = await studyService.getWorkspace()
+      setWorkspace({
+        subjects: refreshed.subjects.map((s) =>
+          s.id === updatedCourse.id ? updatedCourse : s,
+        ),
+        activeDates: refreshed.activeDates,
+      })
+    } catch (error) {
+      toast.error(getErrorMessage(error, 'Không thể cập nhật tiến độ chặng học.'))
+    }
   }
 
   const pageHeading =
@@ -115,7 +189,6 @@ export function DashboardPage() {
 
   return (
     <DashboardShell onCreateSubject={() => setCreateDialogOpen(true)}>
-      {/* Compact Command Top Bar */}
       <header className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-col gap-1">
           <h1 className="text-3xl font-semibold text-foreground sm:text-4xl">
@@ -159,7 +232,14 @@ export function DashboardPage() {
         </div>
       </header>
 
-      {currentView === 'subjects' ? (
+      {isLoading ? (
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          <Skeleton className="h-52 rounded-2xl lg:col-span-7" />
+          <Skeleton className="h-52 rounded-2xl lg:col-span-5" />
+          <Skeleton className="h-64 rounded-2xl lg:col-span-8" />
+          <Skeleton className="h-64 rounded-2xl lg:col-span-4" />
+        </div>
+      ) : currentView === 'subjects' ? (
         <SubjectsView
           subjects={workspace.subjects}
           onDeleteSubject={handleDeleteSubject}
@@ -167,12 +247,12 @@ export function DashboardPage() {
         />
       ) : (
         <div className="flex flex-col gap-5">
-          {/* Bento Row 1: Asymmetric 7 / 5 (Focus Hero + Gamified Streak) */}
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
             <div className="lg:col-span-7">
               <BentoFocusHero
                 hasSubjects={hasSubjects}
                 nextPriority={nextPriority}
+                needsRoadmapCourse={needsRoadmapCourse}
                 allDone={allDone}
                 onCreateSubject={() => setCreateDialogOpen(true)}
                 onSeedSample={handleSeedSample}
@@ -184,7 +264,6 @@ export function DashboardPage() {
             </div>
           </div>
 
-          {/* Bento Row 2: Asymmetric 8 / 4 (Subjects Shelf + Library & Study With Me) */}
           <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-12">
             <section
               aria-label="Các môn học hiện có"

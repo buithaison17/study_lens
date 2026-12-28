@@ -9,7 +9,9 @@ public record AppProperties(
         Jwt jwt,
         Cookie cookie,
         Google google,
-        PasswordReset passwordReset) {
+        PasswordReset passwordReset,
+        OpenAi openai,
+        Upload upload) {
 
     public record Cors(List<String> allowedOrigins) {}
 
@@ -27,4 +29,14 @@ public record AppProperties(
     public record Google(String clientId) {}
 
     public record PasswordReset(long expirationMinutes) {}
+
+    public record OpenAi(
+            String apiKey,
+            String baseUrl,
+            String model,
+            int timeoutSeconds) {}
+
+    public record Upload(
+            long maxFileSizeBytes,
+            int maxExtractedChars) {}
 }

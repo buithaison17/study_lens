@@ -26,6 +26,9 @@ public class PasswordResetToken {
     @CreatedDate
     private Instant createdAt;
 
+    @Indexed
+    private Instant deletedAt;
+
     public PasswordResetToken() {}
 
     public PasswordResetToken(String userId, String tokenHash, Instant expiresAt) {
@@ -81,5 +84,13 @@ public class PasswordResetToken {
 
     public void setCreatedAt(Instant createdAt) {
         this.createdAt = createdAt;
+    }
+
+    public Instant getDeletedAt() {
+        return deletedAt;
+    }
+
+    public void setDeletedAt(Instant deletedAt) {
+        this.deletedAt = deletedAt;
     }
 }

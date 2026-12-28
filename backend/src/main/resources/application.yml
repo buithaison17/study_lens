@@ -4,6 +4,12 @@ server:
 spring:
   application:
     name: studylens-backend
+  config:
+    import: optional:file:.env[.properties],optional:file:../.env[.properties]
+  servlet:
+    multipart:
+      max-file-size: 15MB
+      max-request-size: 20MB
   data:
     mongodb:
       uri: ${MONGODB_URI:mongodb://localhost:27017/studylens}
@@ -25,3 +31,11 @@ app:
     client-id: ${GOOGLE_CLIENT_ID:}
   password-reset:
     expiration-minutes: ${PASSWORD_RESET_EXPIRATION_MINUTES:15}
+  openai:
+    api-key: ${OPENAI_API_KEY:}
+    base-url: ${OPENAI_BASE_URL:https://api.openai.com/v1}
+    model: ${OPENAI_MODEL:gpt-5.4-mini}
+    timeout-seconds: ${OPENAI_TIMEOUT_SECONDS:60}
+  upload:
+    max-file-size-bytes: ${UPLOAD_MAX_FILE_SIZE_BYTES:15728640}
+    max-extracted-chars: ${UPLOAD_MAX_EXTRACTED_CHARS:200000}

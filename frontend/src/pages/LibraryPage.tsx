@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { cn } from 'cn'
 import { BookOpenIcon, SearchIcon, XIcon } from 'lucide-react'
+import { toast } from 'sonner'
 import { DashboardShell } from '@/components/dashboard/DashboardShell'
 import { CourseShelfRow } from '@/components/library/CourseShelfRow'
 import { LibraryCourseCard } from '@/components/library/LibraryCourseCard'
@@ -20,13 +21,15 @@ import {
   InputGroupButton,
   InputGroupInput,
 } from '@/components/ui/input-group'
-import { authService } from '@/services/authService'
+import { Skeleton } from '@/components/ui/skeleton'
+import { ApiClientError } from '@/lib/apiClient'
 import {
-  COURSE_CATEGORIES,
+  categoryService,
+  type CategoryItem,
+} from '@/services/categoryService'
+import {
   libraryService,
-  toLibraryTemplate,
   type CommunityCourse,
-  type CourseCategory,
 } from '@/services/libraryService'
 import { studyService } from '@/services/studyService'
 
@@ -34,20 +37,60 @@ const SUGGESTED_KEYWORDS = ['Kinh tế vi mô', 'Giải tích', 'Cấu trúc d�
 
 export function LibraryPage() {
   const [searchParams, setSearchParams] = useSearchParams()
-  const user = authService.getCurrentUser()
-  const userId = user?.id ?? 'guest'
 
   const query = searchParams.get('q') ?? ''
   const selectedCategory = searchParams.get('category') ?? 'Tất cả'
 
-  const [savedNames, setSavedNames] = useState<Set<string>>(() => {
-    const existing = studyService.getWorkspace(userId).subjects
-    return new Set(existing.map((s) => s.name.toLowerCase()))
-  })
+  const [categories, setCategories] = useState<CategoryItem[]>([])
+  const [allCourses, setAllCourses] = useState<CommunityCourse[]>([])
+  const [savedNames, setSavedNames] = useState<Set<string>>(() => new Set())
+  const [isLoading, setIsLoading] = useState(true)
 
-  const allCourses = libraryService.getAllCourses()
-  const hotCourses = libraryService.getHotCourses()
-  const newestCourses = libraryService.getNewestCourses()
+  useEffect(() => {
+    let active = true
+    Promise.all([
+      categoryService.listCategories(),
+      libraryService.listPublicCourses(),
+      studyService.getWorkspace().catch(() => ({ subjects: [], activeDates: [] })),
+    ])
+      .then(([cats, publicCourses, workspace]) => {
+        if (!active) return
+        setCategories(cats)
+        setAllCourses(publicCourses)
+        setSavedNames(
+          new Set(workspace.subjects.map((s) => s.name.toLowerCase())),
+        )
+      })
+      .catch((error) => {
+        if (!active) return
+        toast.error(
+          error instanceof ApiClientError
+            ? error.message
+            : 'Không thể tải danh sách khóa học công khai.',
+        )
+      })
+      .finally(() => {
+        if (active) setIsLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  const hotCourses = useMemo(
+    () =>
+      [...allCourses]
+        .sort((a, b) => b.learnersCount - a.learnersCount)
+        .slice(0, 8),
+    [allCourses],
+  )
+  const newestCourses = useMemo(
+    () =>
+      [...allCourses]
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, 8),
+    [allCourses],
+  )
 
   const isFiltering = query.trim().length > 0 || selectedCategory !== 'Tất cả'
 
@@ -83,13 +126,27 @@ export function LibraryPage() {
     setSearchParams(params, { replace: true })
   }
 
-  function handleSaveCourse(course: CommunityCourse) {
-    studyService.importFromTemplate(userId, toLibraryTemplate(course))
-    setSavedNames((prev) => {
-      const next = new Set(prev)
-      next.add(course.name.toLowerCase())
-      return next
-    })
+  async function handleSaveCourse(course: CommunityCourse) {
+    try {
+      await libraryService.cloneCourse(course.id)
+      setSavedNames((prev) => {
+        const next = new Set(prev)
+        next.add(course.name.toLowerCase())
+        return next
+      })
+      setAllCourses((prev) =>
+        prev.map((c) =>
+          c.id === course.id ? { ...c, learnersCount: c.learnersCount + 1 } : c,
+        ),
+      )
+      toast.success(`Đã lưu “${course.name}” về Dashboard của bạn.`)
+    } catch (error) {
+      toast.error(
+        error instanceof ApiClientError
+          ? error.message
+          : 'Không thể lưu khóa học lúc này.',
+      )
+    }
   }
 
   return (
@@ -101,8 +158,8 @@ export function LibraryPage() {
               Thư viện khóa học
             </h1>
             <p className="max-w-2xl text-sm leading-relaxed text-muted-foreground">
-              Khám phá các lộ trình đang hot và khóa học do cộng đồng sinh viên chia
-              sẻ, sau đó lưu trực tiếp về Dashboard của bạn.
+              Khám phá các lộ trình công khai do cộng đồng sinh viên chia sẻ, sau
+              đó lưu trực tiếp về Dashboard của bạn.
             </p>
           </div>
 
@@ -117,12 +174,14 @@ export function LibraryPage() {
           </Link>
         </div>
 
-        {/* Search & Category Filters */}
         <div className="flex flex-col gap-3">
           <div className="max-w-xl">
             <InputGroup className="h-11 bg-card">
               <InputGroupAddon align="inline-start">
-                <SearchIcon className="size-4 text-muted-foreground" aria-hidden="true" />
+                <SearchIcon
+                  className="size-4 text-muted-foreground"
+                  aria-hidden="true"
+                />
               </InputGroupAddon>
               <InputGroupInput
                 type="search"
@@ -151,9 +210,9 @@ export function LibraryPage() {
           <div
             className="flex flex-wrap items-center gap-2"
             role="group"
-            aria-label="Lọc khóa học theo nhóm ngành"
+            aria-label="Lọc khóa học theo danh mục"
           >
-            {(['Tất cả', ...COURSE_CATEGORIES] as const).map((cat) => {
+            {['Tất cả', ...categories.map((c) => c.name)].map((cat) => {
               const active = selectedCategory === cat
               return (
                 <Button
@@ -175,7 +234,42 @@ export function LibraryPage() {
         </div>
       </header>
 
-      {isFiltering ? (
+      {isLoading ? (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <Skeleton className="h-56 rounded-2xl" />
+          <Skeleton className="h-56 rounded-2xl" />
+          <Skeleton className="h-56 rounded-2xl" />
+        </div>
+      ) : allCourses.length === 0 ? (
+        <Empty className="rounded-2xl border border-dashed border-border bg-card/90 px-6 py-12">
+          <EmptyHeader>
+            <EmptyMedia
+              variant="icon"
+              className="size-11 rounded-2xl bg-bento-library-bg text-bento-library-fg [&_svg:not([class*='size-'])]:size-5"
+            >
+              <BookOpenIcon aria-hidden="true" />
+            </EmptyMedia>
+            <EmptyTitle className="text-lg font-semibold text-foreground">
+              Chưa có khóa học công khai nào
+            </EmptyTitle>
+            <EmptyDescription>
+              Hãy tạo một môn học trên Dashboard và bật chế độ “Công khai” để chia
+              sẻ lộ trình đầu tiên lên Thư viện cộng đồng.
+            </EmptyDescription>
+          </EmptyHeader>
+          <EmptyContent>
+            <Link
+              to="/?create=1"
+              className={cn(
+                buttonVariants({ variant: 'default', size: 'sm' }),
+                'auth-pressable font-medium',
+              )}
+            >
+              Tạo khóa học công khai đầu tiên
+            </Link>
+          </EmptyContent>
+        </Empty>
+      ) : isFiltering ? (
         <section
           aria-label="Kết quả tìm kiếm khóa học"
           className="flex flex-col gap-4"
@@ -202,7 +296,7 @@ export function LibraryPage() {
           </div>
 
           {filteredCourses.length === 0 ? (
-            <Empty className="rounded-2xl border border-dashed border-border bg-card px-6 py-12">
+            <Empty className="rounded-2xl border border-dashed border-border bg-card/90 px-6 py-12">
               <EmptyHeader>
                 <EmptyMedia
                   variant="icon"
@@ -211,35 +305,25 @@ export function LibraryPage() {
                   <BookOpenIcon aria-hidden="true" />
                 </EmptyMedia>
                 <EmptyTitle className="text-lg font-semibold text-foreground">
-                  Chưa tìm thấy khóa học phù hợp
+                  Không tìm thấy khóa học phù hợp
                 </EmptyTitle>
                 <EmptyDescription>
-                  Thử xóa bộ lọc hoặc tìm theo một trong các môn học phổ biến bên dưới.
+                  Thử đổi từ khóa khác hoặc chọn một gợi ý nhanh bên dưới.
                 </EmptyDescription>
               </EmptyHeader>
-              <EmptyContent className="flex flex-col items-center gap-3 pt-1">
-                <div className="flex flex-wrap items-center justify-center gap-2">
-                  {SUGGESTED_KEYWORDS.map((kw) => (
-                    <Button
-                      key={kw}
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="rounded-full bg-card"
-                      onClick={() => updateFilter({ q: kw, category: 'Tất cả' })}
-                    >
-                      {kw}
-                    </Button>
-                  ))}
-                </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  className="auth-pressable"
-                  onClick={() => updateFilter({ q: '', category: 'Tất cả' })}
-                >
-                  Xem toàn bộ Thư viện
-                </Button>
+              <EmptyContent className="flex flex-wrap items-center justify-center gap-2 pt-2">
+                {SUGGESTED_KEYWORDS.map((kw) => (
+                  <Button
+                    key={kw}
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="rounded-full bg-card text-xs"
+                    onClick={() => updateFilter({ q: kw, category: 'Tất cả' })}
+                  >
+                    {kw}
+                  </Button>
+                ))}
               </EmptyContent>
             </Empty>
           ) : (
@@ -249,42 +333,29 @@ export function LibraryPage() {
                   key={course.id}
                   course={course}
                   saved={savedNames.has(course.name.toLowerCase())}
-                  showHotBadge={course.isHot}
-                  onSave={handleSaveCourse}
+                  onSave={(c) => void handleSaveCourse(c)}
                 />
               ))}
             </div>
           )}
         </section>
       ) : (
-        <div className="flex flex-col gap-9">
+        <div className="flex flex-col gap-8">
           <CourseShelfRow
-            title="Đang hot nhất"
-            subtitle="Các lộ trình ôn thi được nhiều sinh viên lưu về học nhất hiện nay."
+            title="Khóa học nổi bật"
+            subtitle="Các lộ trình công khai có nhiều người lưu về học nhất."
             courses={hotCourses}
             savedNames={savedNames}
             showHotBadge
-            onSaveCourse={handleSaveCourse}
+            onSaveCourse={(c) => void handleSaveCourse(c)}
           />
-
           <CourseShelfRow
-            title="Mới chia sẻ từ cộng đồng"
-            subtitle="Những khóa học và khung lộ trình vừa được các bạn học khác đăng tải."
+            title="Mới chia sẻ gần đây"
+            subtitle="Những khóa học cộng đồng vừa được công khai trên StudyLens."
             courses={newestCourses}
             savedNames={savedNames}
-            onSaveCourse={handleSaveCourse}
+            onSaveCourse={(c) => void handleSaveCourse(c)}
           />
-
-          {COURSE_CATEGORIES.map((category: CourseCategory) => (
-            <CourseShelfRow
-              key={category}
-              title={category}
-              courses={libraryService.getCoursesByCategory(category)}
-              savedNames={savedNames}
-              onSaveCourse={handleSaveCourse}
-              onViewAll={() => updateFilter({ category })}
-            />
-          ))}
         </div>
       )}
     </DashboardShell>

@@ -1,0 +1,189 @@
+package com.studylens.course.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.studylens.common.config.AppProperties;
+import com.sun.net.httpserver.HttpServer;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+
+class RestOpenAiClientTest {
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private HttpServer server;
+
+    @AfterEach
+    void tearDown() {
+        if (server != null) {
+            server.stop(0);
+            server = null;
+        }
+    }
+
+    @Test
+    void extractOutputTextSupportsResponsesApiAndChatCompletionsEnvelopes() throws Exception {
+        JsonNode responsesTopLevel = MAPPER.readTree("""
+                {"output_text": "Hello from output_text"}
+                """);
+        assertThat(RestOpenAiClient.extractOutputText(responsesTopLevel))
+                .isEqualTo("Hello from output_text");
+
+        JsonNode responsesOutputArray = MAPPER.readTree("""
+                {
+                  "output": [
+                    {
+                      "type": "message",
+                      "content": [
+                        {"type": "output_text", "text": "Hello from output array"}
+                      ]
+                    }
+                  ]
+                }
+                """);
+        assertThat(RestOpenAiClient.extractOutputText(responsesOutputArray))
+                .isEqualTo("Hello from output array");
+
+        JsonNode chatCompletion = MAPPER.readTree("""
+                {
+                  "id": "chatcmpl-123",
+                  "object": "chat.completion",
+                  "choices": [
+                    {
+                      "index": 0,
+                      "message": {
+                        "role": "assistant",
+                        "content": "{\\"summary\\": \\"OK\\", \\"stages\\": []}"
+                      }
+                    }
+                  ]
+                }
+                """);
+        assertThat(RestOpenAiClient.extractOutputText(chatCompletion))
+                .isEqualTo("{\"summary\": \"OK\", \"stages\": []}");
+
+        JsonNode chatCompletionMultipart = MAPPER.readTree("""
+                {
+                  "choices": [
+                    {
+                      "message": {
+                        "role": "assistant",
+                        "content": [
+                          {"type": "text", "text": "Part 1 "},
+                          {"type": "text", "text": "Part 2"}
+                        ]
+                      }
+                    }
+                  ]
+                }
+                """);
+        assertThat(RestOpenAiClient.extractOutputText(chatCompletionMultipart))
+                .isEqualTo("Part 1 Part 2");
+    }
+
+    @Test
+    void generateStructuredJsonUnwrapsMarkdownFencesAndSendsSchemaAndStreamFalse() throws Exception {
+        AtomicReference<String> capturedBody = new AtomicReference<>();
+        String baseUrl = startMockServer(
+                capturedBody,
+                """
+                {
+                  "id": "chatcmpl-test",
+                  "object": "chat.completion",
+                  "choices": [
+                    {
+                      "index": 0,
+                      "message": {
+                        "role": "assistant",
+                        "content": "```json\\n{\\"summary\\": \\"Lo trinh\\", \\"stages\\": [{\\"title\\": \\"Chang 1\\"}]}\\n```"
+                      }
+                    }
+                  ]
+                }
+                """);
+
+        RestOpenAiClient client = new RestOpenAiClient(buildProps(baseUrl));
+        Map<String, Object> schema = Map.of(
+                "type", "object",
+                "properties", Map.of("summary", Map.of("type", "string")),
+                "required", List.of("summary"),
+                "additionalProperties", false);
+
+        String json = client.generateStructuredJson(
+                "Bạn là giảng viên.",
+                "Tạo lộ trình",
+                "StudyRoadmap",
+                schema);
+
+        JsonNode parsedResult = MAPPER.readTree(json);
+        assertThat(parsedResult.path("summary").asText()).isEqualTo("Lo trinh");
+        assertThat(parsedResult.path("stages").get(0).path("title").asText()).isEqualTo("Chang 1");
+
+        JsonNode sentPayload = MAPPER.readTree(capturedBody.get());
+        assertThat(sentPayload.path("stream").asBoolean()).isFalse();
+        assertThat(sentPayload.path("text").path("format").path("type").asText()).isEqualTo("json_schema");
+        assertThat(sentPayload.path("input").get(0).path("content").asText())
+                .contains("additionalProperties")
+                .contains("summary");
+    }
+
+    @Test
+    void generateTextHandlesChatCompletionResponseAndSendsStreamFalse() throws Exception {
+        AtomicReference<String> capturedBody = new AtomicReference<>();
+        String baseUrl = startMockServer(
+                capturedBody,
+                """
+                {
+                  "object": "chat.completion",
+                  "choices": [
+                    {
+                      "message": {
+                        "role": "assistant",
+                        "content": "Xin chào từ trợ giảng AI."
+                      }
+                    }
+                  ]
+                }
+                """);
+
+        RestOpenAiClient client = new RestOpenAiClient(buildProps(baseUrl));
+        String reply = client.generateText("System prompt", List.of(Map.of("role", "user", "content", "Hi")));
+
+        assertThat(reply).isEqualTo("Xin chào từ trợ giảng AI.");
+        JsonNode sentPayload = MAPPER.readTree(capturedBody.get());
+        assertThat(sentPayload.path("stream").asBoolean()).isFalse();
+    }
+
+    private String startMockServer(AtomicReference<String> capturedBody, String responseBody) throws IOException {
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/responses", exchange -> {
+            byte[] reqBytes = exchange.getRequestBody().readAllBytes();
+            capturedBody.set(new String(reqBytes, StandardCharsets.UTF_8));
+            byte[] respBytes = responseBody.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, respBytes.length);
+            exchange.getResponseBody().write(respBytes);
+            exchange.close();
+        });
+        server.start();
+        return "http://127.0.0.1:" + server.getAddress().getPort() + "/v1";
+    }
+
+    private static AppProperties buildProps(String baseUrl) {
+        return new AppProperties(
+                new AppProperties.Cors(List.of("http://localhost:5173")),
+                new AppProperties.Jwt("dGVzdC1zZWNyZXQta2V5LWZvci1zdHVkeWxlbnMtand0LXNlcnZpY2UtdGVzdHMtMjU2Yml0cw==", 900_000L, 604_800_000L),
+                new AppProperties.Cookie("studylens_refresh_token", false, "Lax", ""),
+                new AppProperties.Google(""),
+                new AppProperties.PasswordReset(15L),
+                new AppProperties.OpenAi("test-key", baseUrl, "ag/gemini-3.1-flash-lite", 30),
+                new AppProperties.Upload(15_728_640L, 60_000));
+    }
+}

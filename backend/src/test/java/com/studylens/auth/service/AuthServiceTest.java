@@ -71,7 +71,9 @@ class AuthServiceTest {
                 new AppProperties.Jwt(TEST_SECRET, 900_000L, 604_800_000L),
                 new AppProperties.Cookie("studylens_refresh_token", false, "Lax", ""),
                 new AppProperties.Google("google-client-id"),
-                new AppProperties.PasswordReset(15L));
+                new AppProperties.PasswordReset(15L),
+                new AppProperties.OpenAi("", "https://api.openai.com/v1", "gpt-5.4-mini", 60),
+                new AppProperties.Upload(15_728_640L, 60_000));
         passwordEncoder = new BCryptPasswordEncoder(4);
         jwtService = new JwtService(properties);
         authService = new AuthService(
@@ -87,7 +89,7 @@ class AuthServiceTest {
 
     @Test
     void registerCreatesUserWithoutIssuingSession() {
-        when(userRepository.existsByEmail("an@studylens.vn")).thenReturn(false);
+        when(userRepository.existsByEmailAndDeletedAtIsNull("an@studylens.vn")).thenReturn(false);
         when(userRepository.save(any(User.class))).thenAnswer(inv -> {
             User saved = inv.getArgument(0);
             saved.setId("u-1");
@@ -105,7 +107,7 @@ class AuthServiceTest {
 
     @Test
     void registerThrowsConflictWhenEmailExists() {
-        when(userRepository.existsByEmail("an@studylens.vn")).thenReturn(true);
+        when(userRepository.existsByEmailAndDeletedAtIsNull("an@studylens.vn")).thenReturn(true);
 
         assertThatThrownBy(() -> authService.register(new RegisterRequest("An", "an@studylens.vn", "secret1234")))
                 .isInstanceOf(AuthException.class)
@@ -120,7 +122,7 @@ class AuthServiceTest {
     void loginFailsWithInvalidPassword() {
         User user = new User("An", "an@studylens.vn", passwordEncoder.encode("correct123"), AuthProvider.EMAIL, null);
         user.setId("u-1");
-        when(userRepository.findByEmail("an@studylens.vn")).thenReturn(Optional.of(user));
+        when(userRepository.findByEmailAndDeletedAtIsNull("an@studylens.vn")).thenReturn(Optional.of(user));
 
         assertThatThrownBy(() -> authService.login(new LoginRequest("an@studylens.vn", "wrongpass")))
                 .isInstanceOf(AuthException.class)
@@ -135,7 +137,7 @@ class AuthServiceTest {
     void loginWithGoogleCreatesNewUserAndIssuesSession() {
         when(googleTokenVerifier.verify("google-id-token"))
                 .thenReturn(new GoogleIdTokenInfo("sub-999", "hoa@gmail.com", "Hoa Tran", true));
-        when(userRepository.findByEmail("hoa@gmail.com")).thenReturn(Optional.empty());
+        when(userRepository.findByEmailAndDeletedAtIsNull("hoa@gmail.com")).thenReturn(Optional.empty());
         when(userRepository.save(any(User.class))).thenAnswer(inv -> {
             User saved = inv.getArgument(0);
             saved.setId("u-google");
@@ -152,29 +154,36 @@ class AuthServiceTest {
     }
 
     @Test
-    void refreshRotatesTokenAndRevokesOldOne() {
+    void refreshRotatesTokenAndSoftDeletesOldOne() {
         String rawRefresh = "raw-refresh-token";
         RefreshToken existing = new RefreshToken("u-1", TokenHashUtil.sha256Hex(rawRefresh), Instant.now().plusSeconds(3600));
         User user = new User("An", "an@studylens.vn", "hash", AuthProvider.EMAIL, null);
         user.setId("u-1");
 
-        when(refreshTokenRepository.findByTokenHash(TokenHashUtil.sha256Hex(rawRefresh))).thenReturn(Optional.of(existing));
-        when(userRepository.findById("u-1")).thenReturn(Optional.of(user));
+        when(refreshTokenRepository.findByTokenHashAndDeletedAtIsNull(TokenHashUtil.sha256Hex(rawRefresh)))
+                .thenReturn(Optional.of(existing));
+        when(userRepository.findByIdAndDeletedAtIsNull("u-1")).thenReturn(Optional.of(user));
 
         AuthSessionResult session = authService.refresh(rawRefresh);
 
         assertThat(existing.isRevoked()).isTrue();
+        assertThat(existing.getDeletedAt()).isNotNull();
         assertThat(session.response().accessToken()).isNotBlank();
         assertThat(session.refreshToken()).isNotEqualTo(rawRefresh);
     }
 
     @Test
-    void forgotAndResetPasswordUpdatesHashAndRevokesSessions() {
+    void forgotAndResetPasswordSoftDeletesPreviousTokensAndRevokesSessions() {
         User user = new User("An", "an@studylens.vn", passwordEncoder.encode("oldpass123"), AuthProvider.EMAIL, null);
         user.setId("u-1");
-        when(userRepository.findByEmail("an@studylens.vn")).thenReturn(Optional.of(user));
+        PasswordResetToken oldToken = new PasswordResetToken("u-1", "old-hash", Instant.now().plusSeconds(300));
+        when(userRepository.findByEmailAndDeletedAtIsNull("an@studylens.vn")).thenReturn(Optional.of(user));
+        when(passwordResetTokenRepository.findAllByUserIdAndDeletedAtIsNull("u-1")).thenReturn(List.of(oldToken));
 
         authService.requestPasswordReset(new ForgotPasswordRequest("an@studylens.vn"));
+
+        assertThat(oldToken.getDeletedAt()).isNotNull();
+        verify(passwordResetTokenRepository).saveAll(List.of(oldToken));
 
         ArgumentCaptor<String> rawTokenCaptor = ArgumentCaptor.forClass(String.class);
         verify(passwordResetSender).sendResetToken(eq("an@studylens.vn"), eq("An"), rawTokenCaptor.capture());
@@ -186,15 +195,18 @@ class AuthServiceTest {
                 Instant.now().plusSeconds(600));
         RefreshToken activeSession = new RefreshToken("u-1", "hash-1", Instant.now().plusSeconds(3600));
 
-        when(passwordResetTokenRepository.findByTokenHash(TokenHashUtil.sha256Hex(rawToken)))
+        when(passwordResetTokenRepository.findByTokenHashAndDeletedAtIsNull(TokenHashUtil.sha256Hex(rawToken)))
                 .thenReturn(Optional.of(storedReset));
-        when(userRepository.findById("u-1")).thenReturn(Optional.of(user));
-        when(refreshTokenRepository.findAllByUserIdAndRevokedFalse("u-1")).thenReturn(List.of(activeSession));
+        when(userRepository.findByIdAndDeletedAtIsNull("u-1")).thenReturn(Optional.of(user));
+        when(refreshTokenRepository.findAllByUserIdAndRevokedFalseAndDeletedAtIsNull("u-1"))
+                .thenReturn(List.of(activeSession));
 
         authService.resetPassword(new ResetPasswordRequest(rawToken, "newpass1234"));
 
         assertThat(passwordEncoder.matches("newpass1234", user.getPasswordHash())).isTrue();
         assertThat(storedReset.isUsed()).isTrue();
+        assertThat(storedReset.getDeletedAt()).isNotNull();
         assertThat(activeSession.isRevoked()).isTrue();
+        assertThat(activeSession.getDeletedAt()).isNotNull();
     }
 }

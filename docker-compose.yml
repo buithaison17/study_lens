@@ -27,7 +27,7 @@ services:
         condition: service_healthy
     environment:
       PORT: 8080
-      MONGODB_URI: ${MONGODB_URI:-mongodb://mongodb:27017/studylens}
+      MONGODB_URI: ${DOCKER_MONGODB_URI:-mongodb://mongodb:27017/studylens}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:5173}
       JWT_SECRET: ${JWT_SECRET:-c3R1ZHlsZW5zLWRldi1zZWNyZXQta2V5LWNoYW5nZS1pbi1wcm9kdWN0aW9uLTI1NmJpdHM=}
       JWT_ACCESS_EXPIRATION_MS: ${JWT_ACCESS_EXPIRATION_MS:-900000}
@@ -38,6 +38,10 @@ services:
       AUTH_COOKIE_DOMAIN: ${AUTH_COOKIE_DOMAIN:-}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       PASSWORD_RESET_EXPIRATION_MINUTES: ${PASSWORD_RESET_EXPIRATION_MINUTES:-15}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-5.4-mini}
+      OPENAI_TIMEOUT_SECONDS: ${OPENAI_TIMEOUT_SECONDS:-60}
     ports:
       - "${BACKEND_PORT:-8080}:8080"
     healthcheck:

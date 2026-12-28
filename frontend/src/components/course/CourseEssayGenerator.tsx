@@ -9,6 +9,8 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
+import { toast } from 'sonner'
+import { ApiClientError } from '@/lib/apiClient'
 import {
   saveActiveEssaySession,
   type ActiveEssaySession,
@@ -80,8 +82,10 @@ export function CourseEssayGenerator({
   async function handleGenerateAndStart() {
     setIsGenerating(true)
     try {
+      const matchedStage = stages.find((s) => s.title === selectedStage)
       const exercises = await courseAiService.generateEssaySet({
-        courseName,
+        courseId,
+        stageId: matchedStage?.id,
         stageTitle: selectedStage,
         count,
         style,
@@ -96,6 +100,12 @@ export function CourseEssayGenerator({
       navigate(`/courses/${encodeURIComponent(courseId)}/essay`, {
         state: { session },
       })
+    } catch (error) {
+      toast.error(
+        error instanceof ApiClientError
+          ? error.message
+          : 'Không thể tạo bộ Tự luận bằng AI lúc này.',
+      )
     } finally {
       setIsGenerating(false)
     }

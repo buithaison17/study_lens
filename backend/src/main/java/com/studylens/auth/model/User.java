@@ -30,6 +30,9 @@ public class User {
     @LastModifiedDate
     private Instant updatedAt;
 
+    @Indexed
+    private Instant deletedAt;
+
     public User() {}
 
     public User(String fullName, String email, String passwordHash, AuthProvider provider, String googleSubject) {
@@ -102,5 +105,13 @@ public class User {
 
     public void setUpdatedAt(Instant updatedAt) {
         this.updatedAt = updatedAt;
+    }
+
+    public Instant getDeletedAt() {
+        return deletedAt;
+    }
+
+    public void setDeletedAt(Instant deletedAt) {
+        this.deletedAt = deletedAt;
     }
 }

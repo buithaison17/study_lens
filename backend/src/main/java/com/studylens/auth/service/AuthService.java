@@ -62,7 +62,7 @@ public class AuthService {
     public AuthUserResponse register(RegisterRequest request) {
         String normalizedEmail = normalizeEmail(request.email());
 
-        if (userRepository.existsByEmail(normalizedEmail)) {
+        if (userRepository.existsByEmailAndDeletedAtIsNull(normalizedEmail)) {
             throw emailAlreadyExists();
         }
 
@@ -84,7 +84,7 @@ public class AuthService {
     public AuthSessionResult login(LoginRequest request) {
         String normalizedEmail = normalizeEmail(request.email());
 
-        User user = userRepository.findByEmail(normalizedEmail)
+        User user = userRepository.findByEmailAndDeletedAtIsNull(normalizedEmail)
                 .orElseThrow(AuthService::invalidCredentials);
 
         if (user.getPasswordHash() == null
@@ -99,7 +99,7 @@ public class AuthService {
         GoogleIdTokenInfo info = googleTokenVerifier.verify(request.idToken());
         String normalizedEmail = normalizeEmail(info.email());
 
-        User user = userRepository.findByEmail(normalizedEmail)
+        User user = userRepository.findByEmailAndDeletedAtIsNull(normalizedEmail)
                 .map(existing -> {
                     if (existing.getGoogleSubject() == null) {
                         existing.setGoogleSubject(info.subject());
@@ -124,15 +124,17 @@ public class AuthService {
 
         String tokenHash = TokenHashUtil.sha256Hex(rawRefreshToken.trim());
 
-        RefreshToken stored = refreshTokenRepository.findByTokenHash(tokenHash)
+        RefreshToken stored = refreshTokenRepository.findByTokenHashAndDeletedAtIsNull(tokenHash)
                 .orElseThrow(AuthService::invalidToken);
 
         if (stored.isRevoked()) {
             throw invalidToken();
         }
 
-        if (stored.getExpiresAt().isBefore(Instant.now())) {
+        Instant now = Instant.now();
+        if (stored.getExpiresAt().isBefore(now)) {
             stored.setRevoked(true);
+            stored.setDeletedAt(now);
             refreshTokenRepository.save(stored);
             throw new AuthException(
                     AuthErrorCode.TOKEN_EXPIRED,
@@ -140,10 +142,11 @@ public class AuthService {
                     "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
         }
 
-        User user = userRepository.findById(stored.getUserId())
+        User user = userRepository.findByIdAndDeletedAtIsNull(stored.getUserId())
                 .orElseThrow(AuthService::invalidToken);
 
         stored.setRevoked(true);
+        stored.setDeletedAt(now);
         refreshTokenRepository.save(stored);
 
         return issueSession(user);
@@ -154,16 +157,17 @@ public class AuthService {
             return;
         }
         String tokenHash = TokenHashUtil.sha256Hex(rawRefreshToken.trim());
-        refreshTokenRepository.findByTokenHash(tokenHash).ifPresent(token -> {
+        refreshTokenRepository.findByTokenHashAndDeletedAtIsNull(tokenHash).ifPresent(token -> {
             if (!token.isRevoked()) {
                 token.setRevoked(true);
+                token.setDeletedAt(Instant.now());
                 refreshTokenRepository.save(token);
             }
         });
     }
 
     public AuthUserResponse getCurrentUser(String userId) {
-        User user = userRepository.findById(userId)
+        User user = userRepository.findByIdAndDeletedAtIsNull(userId)
                 .orElseThrow(AuthService::invalidToken);
         return AuthUserResponse.from(user);
     }
@@ -171,8 +175,14 @@ public class AuthService {
     public void requestPasswordReset(ForgotPasswordRequest request) {
         String normalizedEmail = normalizeEmail(request.email());
 
-        userRepository.findByEmail(normalizedEmail).ifPresent(user -> {
-            passwordResetTokenRepository.deleteAllByUserId(user.getId());
+        userRepository.findByEmailAndDeletedAtIsNull(normalizedEmail).ifPresent(user -> {
+            Instant now = Instant.now();
+            List<PasswordResetToken> previousTokens =
+                    passwordResetTokenRepository.findAllByUserIdAndDeletedAtIsNull(user.getId());
+            if (!previousTokens.isEmpty()) {
+                previousTokens.forEach(token -> token.setDeletedAt(now));
+                passwordResetTokenRepository.saveAll(previousTokens);
+            }
 
             String rawToken = TokenHashUtil.generateOpaqueToken();
             String tokenHash = TokenHashUtil.sha256Hex(rawToken);
@@ -183,7 +193,7 @@ public class AuthService {
             PasswordResetToken resetToken = new PasswordResetToken(
                     user.getId(),
                     tokenHash,
-                    Instant.now().plus(ttlMinutes, ChronoUnit.MINUTES));
+                    now.plus(ttlMinutes, ChronoUnit.MINUTES));
             passwordResetTokenRepository.save(resetToken);
 
             passwordResetSender.sendResetToken(user.getEmail(), user.getFullName(), rawToken);
@@ -193,26 +203,28 @@ public class AuthService {
     public void resetPassword(ResetPasswordRequest request) {
         String tokenHash = TokenHashUtil.sha256Hex(request.token());
 
-        PasswordResetToken resetToken = passwordResetTokenRepository.findByTokenHash(tokenHash)
+        PasswordResetToken resetToken = passwordResetTokenRepository.findByTokenHashAndDeletedAtIsNull(tokenHash)
                 .orElseThrow(AuthService::invalidToken);
 
-        if (resetToken.isUsed() || resetToken.getExpiresAt().isBefore(Instant.now())) {
+        Instant now = Instant.now();
+        if (resetToken.isUsed() || resetToken.getExpiresAt().isBefore(now)) {
             throw new AuthException(
                     AuthErrorCode.TOKEN_EXPIRED,
                     HttpStatus.BAD_REQUEST,
                     "Liên kết đặt lại mật khẩu không hợp lệ hoặc đã hết hạn.");
         }
 
-        User user = userRepository.findById(resetToken.getUserId())
+        User user = userRepository.findByIdAndDeletedAtIsNull(resetToken.getUserId())
                 .orElseThrow(AuthService::invalidToken);
 
         user.setPasswordHash(passwordEncoder.encode(request.newPassword()));
         userRepository.save(user);
 
         resetToken.setUsed(true);
+        resetToken.setDeletedAt(now);
         passwordResetTokenRepository.save(resetToken);
 
-        revokeAllUserRefreshTokens(user.getId());
+        revokeAllUserRefreshTokens(user.getId(), now);
     }
 
     private AuthSessionResult issueSession(User user) {
@@ -230,10 +242,14 @@ public class AuthService {
         return new AuthSessionResult(response, rawRefreshToken);
     }
 
-    private void revokeAllUserRefreshTokens(String userId) {
-        List<RefreshToken> activeTokens = refreshTokenRepository.findAllByUserIdAndRevokedFalse(userId);
+    private void revokeAllUserRefreshTokens(String userId, Instant now) {
+        List<RefreshToken> activeTokens =
+                refreshTokenRepository.findAllByUserIdAndRevokedFalseAndDeletedAtIsNull(userId);
         if (!activeTokens.isEmpty()) {
-            activeTokens.forEach(token -> token.setRevoked(true));
+            activeTokens.forEach(token -> {
+                token.setRevoked(true);
+                token.setDeletedAt(now);
+            });
             refreshTokenRepository.saveAll(activeTokens);
         }
     }

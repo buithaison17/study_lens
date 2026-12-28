@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { cn } from 'cn'
+import { toast } from 'sonner'
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
@@ -29,12 +30,13 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
-import { authService } from '@/services/authService'
+import { Spinner } from '@/components/ui/spinner'
+import { ApiClientError } from '@/lib/apiClient'
 import {
   getStageLessons,
   studyService,
   type LessonMastery,
-  type StudyWorkspaceData,
+  type StudySubject,
 } from '@/services/studyService'
 
 const MASTERY_OPTIONS: {
@@ -67,19 +69,45 @@ export function StageLessonPage() {
     stageId: string
   }>()
   const [searchParams] = useSearchParams()
-  const user = authService.getCurrentUser()
-  const userId = user?.id ?? 'guest'
 
-  const [workspace, setWorkspace] = useState<StudyWorkspaceData>(() =>
-    studyService.getWorkspace(userId),
-  )
+  const [subject, setSubject] = useState<StudySubject | null>(null)
+  const [isLoading, setIsLoading] = useState(() => Boolean(courseId))
   const [sidebarVisible, setSidebarVisible] = useState(true)
   const [mobileTocOpen, setMobileTocOpen] = useState(false)
   const [aiSheetOpen, setAiSheetOpen] = useState(false)
   const [aiPrompt, setAiPrompt] = useState<string | null>(null)
 
-  const subject = workspace.subjects.find((s) => s.id === courseId)
+  useEffect(() => {
+    if (!courseId) return
+    let active = true
+    studyService
+      .getCourse(courseId)
+      .then((data) => {
+        if (active) setSubject(data)
+      })
+      .catch(() => {
+        if (active) setSubject(null)
+      })
+      .finally(() => {
+        if (active) setIsLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [courseId])
+
   const stage = subject?.stages.find((st) => st.id === stageId)
+
+  if (isLoading) {
+    return (
+      <div className="flex min-h-dvh items-center justify-center bg-background">
+        <div className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Spinner className="size-4" />
+          <span>Đang tải nội dung bài học…</span>
+        </div>
+      </div>
+    )
+  }
 
   if (!subject || !stage) {
     return (
@@ -128,22 +156,41 @@ export function StageLessonPage() {
   const stageIndex = subject.stages.findIndex((st) => st.id === stage.id)
   const lessonIndex = lessons.findIndex((ls) => ls.id === activeLesson.id)
 
-  function handleMasteryChange(mastery: LessonMastery) {
+  async function handleMasteryChange(mastery: LessonMastery) {
     if (!subject || !stage) return
-    setWorkspace(
-      studyService.updateLessonMastery(
-        userId,
+    try {
+      const updated = await studyService.updateLessonMastery(
         subject.id,
         stage.id,
         activeLesson.id,
         mastery,
-      ),
-    )
+      )
+      setSubject(updated)
+    } catch (error) {
+      toast.error(
+        error instanceof ApiClientError
+          ? error.message
+          : 'Không thể lưu mức độ hiểu bài.',
+      )
+    }
   }
 
-  function handleToggleStageCompleted() {
+  async function handleToggleStageCompleted() {
     if (!subject || !stage) return
-    setWorkspace(studyService.toggleStage(userId, subject.id, stage.id))
+    try {
+      const updated = await studyService.toggleStage(
+        subject.id,
+        stage.id,
+        !stage.completed,
+      )
+      setSubject(updated)
+    } catch (error) {
+      toast.error(
+        error instanceof ApiClientError
+          ? error.message
+          : 'Không thể cập nhật trạng thái chặng.',
+      )
+    }
   }
 
   function handleAskAiAboutSection(sectionHeading: string) {
@@ -398,9 +445,12 @@ export function StageLessonPage() {
         key={aiPrompt ?? 'lesson-ai'}
         open={aiSheetOpen}
         onOpenChange={setAiSheetOpen}
+        courseId={subject.id}
         courseName={`${subject.name} — ${activeLesson.title}`}
         documents={subject.documents ?? []}
         stages={subject.stages}
+        stageId={stage.id}
+        lessonId={activeLesson.id}
         initialPrompt={aiPrompt}
       />
     </div>

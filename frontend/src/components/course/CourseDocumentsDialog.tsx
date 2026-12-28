@@ -8,6 +8,7 @@ import {
   Trash2Icon,
   UploadCloudIcon,
 } from 'lucide-react'
+import { toast } from 'sonner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import {
   AlertDialog,
@@ -31,25 +32,25 @@ import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { Separator } from '@/components/ui/separator'
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
+import { ApiClientError } from '@/lib/apiClient'
+import { courseAiService } from '@/services/courseAiService'
 import {
-  courseAiService,
-  type GeneratedStageDraft,
-} from '@/services/courseAiService'
-import type { CourseDocument } from '@/services/studyService'
+  studyService,
+  type CourseDocument,
+  type StudySubject,
+} from '@/services/studyService'
 
 interface CourseDocumentsDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
+  courseId: string
   courseName: string
   documents: CourseDocument[]
   syllabusText: string
-  onAddDocuments: (docs: Omit<CourseDocument, 'id' | 'uploadedAt'>[]) => void
-  onRemoveDocument: (docId: string) => void
-  onSyllabusChange: (text: string) => void
-  onApplyStages: (
-    stages: GeneratedStageDraft[],
-    mode: 'replace' | 'append',
-  ) => void
+  onDocumentUploaded: (doc: CourseDocument) => void
+  onDocumentDeleted: (docId: string) => void
+  onSyllabusBlur: (text: string) => void
+  onCourseUpdated: (course: StudySubject) => void
 }
 
 function formatBytes(bytes: number): string {
@@ -73,83 +74,77 @@ function formatUploadDate(iso: string): string {
 export function CourseDocumentsDialog({
   open,
   onOpenChange,
+  courseId,
   courseName,
   documents,
   syllabusText,
-  onAddDocuments,
-  onRemoveDocument,
-  onSyllabusChange,
-  onApplyStages,
+  onDocumentUploaded,
+  onDocumentDeleted,
+  onSyllabusBlur,
+  onCourseUpdated,
 }: CourseDocumentsDialogProps) {
   const fileInputRef = useRef<HTMLInputElement>(null)
-  const blobUrlsRef = useRef<Record<string, string>>({})
 
+  const [localSyllabus, setLocalSyllabus] = useState(syllabusText)
   const [isDragging, setIsDragging] = useState(false)
+  const [isUploading, setIsUploading] = useState(false)
   const [isGenerating, setIsGenerating] = useState(false)
   const [pendingDeleteDoc, setPendingDeleteDoc] =
     useState<CourseDocument | null>(null)
-  const [generatedPreview, setGeneratedPreview] = useState<{
-    stages: GeneratedStageDraft[]
-    summary: string
-  } | null>(null)
   const [appliedNotice, setAppliedNotice] = useState<string | null>(null)
 
-  const canGenerate = documents.length > 0 || syllabusText.trim().length >= 8
+  const canGenerate = documents.length > 0
 
   async function handleFileList(fileList: FileList | null) {
     if (!fileList || fileList.length === 0) return
     const files = Array.from(fileList)
-
-    const items = await Promise.all(
-      files.map(async (file) => {
-        const objectUrl = URL.createObjectURL(file)
-        blobUrlsRef.current[file.name] = objectUrl
-
-        let contentPreview: string | undefined
-        if (
-          file.size <= 120_000 &&
-          (file.type.startsWith('text/') ||
-            /\.(txt|md|csv|json)$/i.test(file.name))
-        ) {
-          try {
-            contentPreview = await file.text()
-          } catch {
-            contentPreview = undefined
-          }
-        }
-
-        return {
-          name: file.name,
-          sizeBytes: file.size,
-          type: file.type || 'application/octet-stream',
-          contentPreview,
-        }
-      }),
-    )
-
-    onAddDocuments(items)
+    setIsUploading(true)
     setAppliedNotice(null)
+
+    try {
+      for (const file of files) {
+        const uploaded = await studyService.uploadDocument(courseId, file)
+        onDocumentUploaded(uploaded)
+      }
+      toast.success(`Đã tải lên ${files.length} tài liệu thành công.`)
+    } catch (error) {
+      toast.error(
+        error instanceof ApiClientError
+          ? error.message
+          : 'Không thể tải tệp lên máy chủ.',
+      )
+    } finally {
+      setIsUploading(false)
+    }
   }
 
-  function handleDownloadDocument(doc: CourseDocument) {
-    const existingBlobUrl = blobUrlsRef.current[doc.name]
-    const link = document.createElement('a')
-    link.download = doc.name
-
-    if (existingBlobUrl) {
-      link.href = existingBlobUrl
-      link.click()
-      return
+  async function handleDownloadDocument(doc: CourseDocument) {
+    try {
+      await studyService.downloadDocument(courseId, doc.id, doc.name)
+    } catch (error) {
+      toast.error(
+        error instanceof ApiClientError
+          ? error.message
+          : 'Không thể tải tệp xuống lúc này.',
+      )
     }
+  }
 
-    const fallbackText =
-      doc.contentPreview ??
-      `StudyLens — Tài liệu đã lưu\nKhóa học: ${courseName}\nTên tệp: ${doc.name}\nDung lượng: ${formatBytes(doc.sizeBytes)}\nNgày tải lên: ${formatUploadDate(doc.uploadedAt)}\n`
-    const blob = new Blob([fallbackText], { type: 'text/plain;charset=utf-8' })
-    const tempUrl = URL.createObjectURL(blob)
-    link.href = tempUrl
-    link.click()
-    window.setTimeout(() => URL.revokeObjectURL(tempUrl), 1000)
+  async function handleConfirmDelete() {
+    if (!pendingDeleteDoc) return
+    const target = pendingDeleteDoc
+    setPendingDeleteDoc(null)
+    try {
+      await studyService.deleteDocument(courseId, target.id)
+      onDocumentDeleted(target.id)
+      toast.success(`Đã xóa tài liệu “${target.name}”.`)
+    } catch (error) {
+      toast.error(
+        error instanceof ApiClientError
+          ? error.message
+          : 'Không thể xóa tài liệu lúc này.',
+      )
+    }
   }
 
   function handleDrop(event: DragEvent<HTMLDivElement>) {
@@ -158,31 +153,28 @@ export function CourseDocumentsDialog({
     void handleFileList(event.dataTransfer.files)
   }
 
-  async function handleGenerateRoadmap() {
-    if (!canGenerate) return
+  async function handleGenerateRoadmap(replaceExisting: boolean) {
+    if (!canGenerate || isGenerating) return
     setIsGenerating(true)
     setAppliedNotice(null)
     try {
-      const result = await courseAiService.generateRoadmapFromMaterials({
-        courseName,
-        documents,
-        syllabusText,
+      const result = await courseAiService.generateRoadmap({
+        courseId,
+        syllabusText: localSyllabus.trim() || undefined,
+        replaceExisting,
       })
-      setGeneratedPreview(result)
+      onCourseUpdated(result.course)
+      setAppliedNotice(result.summary)
+      toast.success('AI đã tạo xong lộ trình học chi tiết!')
+    } catch (error) {
+      toast.error(
+        error instanceof ApiClientError
+          ? error.message
+          : 'Không thể tạo lộ trình bằng AI lúc này.',
+      )
     } finally {
       setIsGenerating(false)
     }
-  }
-
-  function handleConfirmApply(mode: 'replace' | 'append') {
-    if (!generatedPreview) return
-    onApplyStages(generatedPreview.stages, mode)
-    setAppliedNotice(
-      mode === 'replace'
-        ? `Đã cập nhật lộ trình mới gồm ${generatedPreview.stages.length} chặng từ AI.`
-        : `Đã thêm ${generatedPreview.stages.length} chặng mới vào lộ trình hiện tại.`,
-    )
-    setGeneratedPreview(null)
   }
 
   return (
@@ -194,13 +186,13 @@ export function CourseDocumentsDialog({
               Tài liệu khóa học ({documents.length})
             </DialogTitle>
             <DialogDescription>
-              Xem các tài liệu đang có, tải xuống, xóa hoặc tải thêm tệp mới để AI
-              phân tích và tạo lộ trình cho môn {courseName}.
+              Xem các tài liệu đang có, tải xuống, xóa hoặc tải thêm tệp (PDF, DOCX,
+              PPTX, TXT, MD — tối đa 15MB) để AI phân tích và tạo lộ trình cho môn{' '}
+              {courseName}.
             </DialogDescription>
           </DialogHeader>
 
           <div className="flex flex-col gap-5">
-            {/* Existing documents list */}
             <div className="flex flex-col gap-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-foreground">
@@ -253,7 +245,7 @@ export function CourseDocumentsDialog({
                           size="sm"
                           aria-label={`Tải xuống ${doc.name}`}
                           className="text-xs text-primary hover:bg-pillar-roadmap-bg/50 hover:text-primary"
-                          onClick={() => handleDownloadDocument(doc)}
+                          onClick={() => void handleDownloadDocument(doc)}
                         >
                           <DownloadIcon data-icon="inline-start" aria-hidden="true" />
                           Tải xuống
@@ -277,7 +269,6 @@ export function CourseDocumentsDialog({
 
             <Separator />
 
-            {/* Upload new documents */}
             <div
               onDragOver={(e) => {
                 e.preventDefault()
@@ -300,13 +291,13 @@ export function CourseDocumentsDialog({
                 Kéo thả tệp vào đây hoặc bấm để tải thêm tài liệu
               </p>
               <p className="text-xs text-muted-foreground">
-                Hỗ trợ PDF, DOCX, PPTX, TXT, Markdown
+                Hỗ trợ PDF, DOCX, PPTX, TXT, Markdown (tối đa 15MB/tệp)
               </p>
               <input
                 ref={fileInputRef}
                 type="file"
                 multiple
-                accept=".pdf,.doc,.docx,.ppt,.pptx,.txt,.md"
+                accept=".pdf,.docx,.pptx,.txt,.md"
                 className="sr-only"
                 aria-label="Chọn tệp tài liệu để tải lên"
                 onChange={(e) => {
@@ -318,14 +309,15 @@ export function CourseDocumentsDialog({
                 type="button"
                 variant="outline"
                 size="sm"
+                disabled={isUploading}
                 className="auth-pressable mt-1 bg-card font-medium"
                 onClick={() => fileInputRef.current?.click()}
               >
-                Chọn tệp từ máy
+                {isUploading ? <Spinner data-icon="inline-start" /> : null}
+                {isUploading ? 'Đang tải tệp lên…' : 'Chọn tệp từ máy'}
               </Button>
             </div>
 
-            {/* Optional syllabus paste + AI generate */}
             <Field>
               <FieldLabel htmlFor="dialog-syllabus-paste">
                 Hoặc dán nhanh mục lục / đề cương ôn tập
@@ -333,23 +325,25 @@ export function CourseDocumentsDialog({
               <Textarea
                 id="dialog-syllabus-paste"
                 rows={3}
-                value={syllabusText}
+                value={localSyllabus}
                 placeholder="Mỗi dòng 1 chương hoặc chủ đề để AI chia chặng…"
                 className="bg-background"
-                onChange={(e) => onSyllabusChange(e.target.value)}
+                onChange={(e) => setLocalSyllabus(e.target.value)}
+                onBlur={() => onSyllabusBlur(localSyllabus)}
               />
               <FieldDescription>
-                Sau khi thêm tài liệu hoặc dán đề cương, bạn có thể nhờ AI sinh lại
-                lộ trình ngay.
+                {documents.length === 0
+                  ? 'Hãy tải lên ít nhất 1 tài liệu ở trên trước khi bấm tạo lộ trình AI (đề cương dán thêm là tùy chọn bổ sung ngữ cảnh).'
+                  : 'AI sẽ đọc toàn bộ tài liệu đã tải lên cùng đề cương để sinh lộ trình 2 cấp chi tiết (chặng, bài học, công thức & bẫy đề thi).'}
               </FieldDescription>
             </Field>
 
-            <div className="flex flex-wrap items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
               <Button
                 type="button"
                 className="auth-pressable font-medium"
-                disabled={!canGenerate || isGenerating}
-                onClick={handleGenerateRoadmap}
+                disabled={!canGenerate || isGenerating || isUploading}
+                onClick={() => void handleGenerateRoadmap(true)}
               >
                 {isGenerating ? (
                   <Spinner data-icon="inline-start" />
@@ -357,58 +351,20 @@ export function CourseDocumentsDialog({
                   <SparklesIcon data-icon="inline-start" aria-hidden="true" />
                 )}
                 {isGenerating
-                  ? 'AI đang phân tích…'
-                  : 'AI phân tích & tạo lộ trình'}
+                  ? 'AI đang phân tích & tạo lộ trình…'
+                  : 'AI tạo mới lộ trình'}
+              </Button>
+
+              <Button
+                type="button"
+                variant="outline"
+                className="auth-pressable bg-card font-medium"
+                disabled={!canGenerate || isGenerating || isUploading}
+                onClick={() => void handleGenerateRoadmap(false)}
+              >
+                Thêm chặng vào lộ trình cũ
               </Button>
             </div>
-
-            {generatedPreview ? (
-              <div className="auth-alert-enter flex flex-col gap-3 rounded-xl border border-primary/30 bg-pillar-roadmap-bg/35 p-4">
-                <span className="text-sm font-semibold text-pillar-roadmap-fg">
-                  Đề xuất lộ trình từ StudyLens AI
-                </span>
-                <p className="text-xs text-foreground/85">
-                  {generatedPreview.summary}
-                </p>
-                <ol className="flex flex-col gap-1.5 text-sm text-foreground">
-                  {generatedPreview.stages.map((stage, idx) => (
-                    <li key={stage.title} className="flex items-baseline gap-2">
-                      <span className="text-xs font-semibold text-primary tabular-nums">
-                        {String(idx + 1).padStart(2, '0')}.
-                      </span>
-                      <span>{stage.title}</span>
-                    </li>
-                  ))}
-                </ol>
-                <div className="flex flex-wrap items-center gap-2 pt-1">
-                  <Button
-                    type="button"
-                    size="sm"
-                    className="auth-pressable font-medium"
-                    onClick={() => handleConfirmApply('append')}
-                  >
-                    Thêm vào lộ trình
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="auth-pressable bg-card font-medium"
-                    onClick={() => handleConfirmApply('replace')}
-                  >
-                    Thay thế lộ trình cũ
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => setGeneratedPreview(null)}
-                  >
-                    Bỏ qua
-                  </Button>
-                </div>
-              </div>
-            ) : null}
 
             {appliedNotice ? (
               <div className="auth-alert-enter">
@@ -437,20 +393,15 @@ export function CourseDocumentsDialog({
               Xóa tài liệu &ldquo;{pendingDeleteDoc?.name}&rdquo;?
             </AlertDialogTitle>
             <AlertDialogDescription>
-              Tài liệu này sẽ bị gỡ khỏi khóa học. Các chặng lộ trình đã tạo trước đó
-              vẫn được giữ nguyên.
+              Tài liệu này sẽ bị xóa khỏi khóa học và bộ nhớ lưu trữ. Các chặng lộ
+              trình đã tạo trước đó vẫn được giữ nguyên.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Hủy</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
-              onClick={() => {
-                if (pendingDeleteDoc) {
-                  onRemoveDocument(pendingDeleteDoc.id)
-                  setPendingDeleteDoc(null)
-                }
-              }}
+              onClick={() => void handleConfirmDelete()}
             >
               Xóa tài liệu
             </AlertDialogAction>

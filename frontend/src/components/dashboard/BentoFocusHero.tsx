@@ -6,6 +6,7 @@ import {
   ListChecksIcon,
   PlusIcon,
   SparklesIcon,
+  UploadCloudIcon,
 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
@@ -19,6 +20,7 @@ import {
 interface BentoFocusHeroProps {
   hasSubjects: boolean
   nextPriority: { subject: StudySubject; stage: StudyStage } | null
+  needsRoadmapCourse?: StudySubject | null
   allDone: boolean
   onCreateSubject: () => void
   onSeedSample: () => void
@@ -28,6 +30,7 @@ interface BentoFocusHeroProps {
 export function BentoFocusHero({
   hasSubjects,
   nextPriority,
+  needsRoadmapCourse,
   allDone,
   onCreateSubject,
   onSeedSample,
@@ -68,6 +71,48 @@ export function BentoFocusHero({
           >
             <SparklesIcon data-icon="inline-start" aria-hidden="true" />
             Xem thử với 1 môn mẫu
+          </Button>
+        </div>
+      </section>
+    )
+  }
+
+  if (needsRoadmapCourse) {
+    return (
+      <section
+        aria-label="Tải tài liệu để tạo lộ trình"
+        className="bento-hero-surface flex flex-col justify-between gap-6 rounded-2xl p-6 text-primary-foreground sm:p-8"
+      >
+        <div className="flex flex-col gap-3">
+          <h2 className="text-3xl font-semibold leading-tight text-primary-foreground sm:text-4xl">
+            Tải tài liệu lên để AI tạo lộ trình cho “{needsRoadmapCourse.name}”.
+          </h2>
+          <p className="max-w-lg text-sm leading-relaxed text-primary-foreground/90">
+            Khóa học mới chưa có chặng ôn tập nào. Hãy vào khóa học và tải slide,
+            giáo trình hoặc đề cương để StudyLens AI tự chia lộ trình 2 cấp cho bạn.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <Link
+            to={`/courses/${encodeURIComponent(needsRoadmapCourse.id)}`}
+            className={cn(
+              buttonVariants({ size: 'lg' }),
+              'auth-pressable h-11 bg-card px-5 font-semibold text-primary hover:bg-card/90',
+            )}
+          >
+            <UploadCloudIcon data-icon="inline-start" aria-hidden="true" />
+            Vào khóa học &amp; tải tài liệu
+          </Link>
+          <Button
+            type="button"
+            size="lg"
+            variant="ghost"
+            className="auth-pressable h-11 border border-primary-foreground/30 bg-primary-foreground/10 px-4 font-medium text-primary-foreground hover:bg-primary-foreground/20 hover:text-primary-foreground"
+            onClick={onCreateSubject}
+          >
+            <PlusIcon data-icon="inline-start" aria-hidden="true" />
+            Thêm môn học khác
           </Button>
         </div>
       </section>

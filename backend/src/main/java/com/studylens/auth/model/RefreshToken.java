@@ -26,6 +26,9 @@ public class RefreshToken {
     @CreatedDate
     private Instant createdAt;
 
+    @Indexed
+    private Instant deletedAt;
+
     public RefreshToken() {}
 
     public RefreshToken(String userId, String tokenHash, Instant expiresAt) {
@@ -81,5 +84,13 @@ public class RefreshToken {
 
     public void setCreatedAt(Instant createdAt) {
         this.createdAt = createdAt;
+    }
+
+    public Instant getDeletedAt() {
+        return deletedAt;
+    }
+
+    public void setDeletedAt(Instant deletedAt) {
+        this.deletedAt = deletedAt;
     }
 }

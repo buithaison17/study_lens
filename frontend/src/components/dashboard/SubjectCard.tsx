@@ -1,7 +1,14 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { cn } from 'cn'
-import { CalendarIcon, ListChecksIcon, RouteIcon, Trash2Icon } from 'lucide-react'
+import {
+  CalendarIcon,
+  GlobeIcon,
+  ListChecksIcon,
+  LockIcon,
+  RouteIcon,
+  Trash2Icon,
+} from 'lucide-react'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -71,6 +78,30 @@ export function SubjectCard({ subject, onDelete }: SubjectCardProps) {
             </Button>
           </div>
 
+          <div className="flex flex-wrap items-center gap-1.5">
+            {subject.categoryName ? (
+              <Badge variant="secondary" className="text-xs font-medium">
+                {subject.categoryName}
+              </Badge>
+            ) : null}
+            <Badge
+              variant="outline"
+              className={cn(
+                'gap-1 text-xs font-medium',
+                subject.isPublic
+                  ? 'border-primary/30 bg-pillar-roadmap-bg/40 text-pillar-roadmap-fg'
+                  : 'text-muted-foreground',
+              )}
+            >
+              {subject.isPublic ? (
+                <GlobeIcon className="size-3" aria-hidden="true" />
+              ) : (
+                <LockIcon className="size-3" aria-hidden="true" />
+              )}
+              {subject.isPublic ? 'Công khai' : 'Riêng tư'}
+            </Badge>
+          </div>
+
           {subject.goalNote ? (
             <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
               {subject.goalNote}
@@ -134,8 +165,8 @@ export function SubjectCard({ subject, onDelete }: SubjectCardProps) {
               Xóa môn học &ldquo;{subject.name}&rdquo;?
             </AlertDialogTitle>
             <AlertDialogDescription>
-              Toàn bộ chặng lộ trình và tiến độ của môn này sẽ bị xóa khỏi Dashboard.
-              Hành động này không thể hoàn tác.
+              Toàn bộ chặng lộ trình, tài liệu đã tải lên và tiến độ của môn này sẽ
+              bị xóa vĩnh viễn. Hành động này không thể hoàn tác.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

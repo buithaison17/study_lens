@@ -1,15 +1,18 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { cn } from 'cn'
 import {
   ArrowLeftIcon,
   CalendarIcon,
   FileTextIcon,
+  GlobeIcon,
   ListChecksIcon,
+  LockIcon,
   PenLineIcon,
   RouteIcon,
   SparklesIcon,
 } from 'lucide-react'
+import { toast } from 'sonner'
 import { AiTutorSheet } from '@/components/course/AiTutorSheet'
 import { CourseDocumentsDialog } from '@/components/course/CourseDocumentsDialog'
 import { CourseEssayGenerator } from '@/components/course/CourseEssayGenerator'
@@ -26,39 +29,69 @@ import {
   EmptyTitle,
 } from '@/components/ui/empty'
 import { Progress } from '@/components/ui/progress'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { authService } from '@/services/authService'
-import type { GeneratedStageDraft } from '@/services/courseAiService'
+import { ApiClientError } from '@/lib/apiClient'
 import {
   formatExamDate,
   getDaysUntilExam,
   studyService,
   type CourseDocument,
-  type StudyWorkspaceData,
+  type StudySubject,
 } from '@/services/studyService'
+
+function getErrMsg(error: unknown, fallback: string): string {
+  return error instanceof ApiClientError ? error.message : fallback
+}
 
 export function CourseDetailPage() {
   const { courseId } = useParams<{ courseId: string }>()
   const [searchParams, setSearchParams] = useSearchParams()
-  const user = authService.getCurrentUser()
-  const userId = user?.id ?? 'guest'
 
-  const [workspace, setWorkspace] = useState<StudyWorkspaceData>(() =>
-    studyService.getWorkspace(userId),
-  )
+  const [subject, setSubject] = useState<StudySubject | null>(null)
+  const [isLoading, setIsLoading] = useState(() => Boolean(courseId))
   const [docsDialogOpen, setDocsDialogOpen] = useState(false)
   const [aiSheetOpen, setAiSheetOpen] = useState(false)
   const [aiInitialPrompt, setAiInitialPrompt] = useState<string | null>(null)
   const [focusedStageTitle, setFocusedStageTitle] = useState<string | null>(null)
 
   const currentTab = searchParams.get('tab') ?? 'roadmap'
-  const subject = workspace.subjects.find((s) => s.id === courseId)
+
+  useEffect(() => {
+    if (!courseId) return
+    let active = true
+    studyService
+      .getCourse(courseId)
+      .then((data) => {
+        if (active) setSubject(data)
+      })
+      .catch(() => {
+        if (active) setSubject(null)
+      })
+      .finally(() => {
+        if (active) setIsLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [courseId])
 
   function setTab(nextTab: string) {
     const params = new URLSearchParams(searchParams)
     if (nextTab === 'roadmap') params.delete('tab')
     else params.set('tab', nextTab)
     setSearchParams(params, { replace: true })
+  }
+
+  if (isLoading) {
+    return (
+      <DashboardShell>
+        <div className="flex flex-col gap-5">
+          <Skeleton className="h-28 rounded-2xl" />
+          <Skeleton className="h-96 rounded-2xl" />
+        </div>
+      </DashboardShell>
+    )
   }
 
   if (!subject) {
@@ -96,61 +129,107 @@ export function CourseDetailPage() {
   const daysLeft = getDaysUntilExam(subject.examDate)
   const examDateText = formatExamDate(subject.examDate)
 
-  function handleAddDocuments(docs: Omit<CourseDocument, 'id' | 'uploadedAt'>[]) {
-    if (!subject) return
-    setWorkspace(studyService.addDocuments(userId, subject.id, docs))
-  }
-
-  function handleRemoveDocument(docId: string) {
-    if (!subject) return
-    setWorkspace(studyService.removeDocument(userId, subject.id, docId))
-  }
-
-  function handleSyllabusChange(text: string) {
-    if (!subject) return
-    setWorkspace(studyService.saveSyllabusText(userId, subject.id, text))
-  }
-
-  function handleApplyStages(
-    stages: GeneratedStageDraft[],
-    mode: 'replace' | 'append',
-  ) {
-    if (!subject) return
-    setWorkspace(
-      studyService.applyGeneratedStages(userId, subject.id, stages, mode),
+  function handleDocumentUploaded(doc: CourseDocument) {
+    setSubject((prev) =>
+      prev ? { ...prev, documents: [...(prev.documents ?? []), doc] } : prev,
     )
   }
 
-  function handleToggleStage(stageId: string) {
-    if (!subject) return
-    setWorkspace(studyService.toggleStage(userId, subject.id, stageId))
+  function handleDocumentDeleted(docId: string) {
+    setSubject((prev) =>
+      prev
+        ? {
+          ...prev,
+          documents: (prev.documents ?? []).filter((d) => d.id !== docId),
+        }
+        : prev,
+    )
   }
 
-  function handleUpdateStageNote(stageId: string, note: string) {
-    if (!subject) return
-    setWorkspace(studyService.updateStageNote(userId, subject.id, stageId, note))
+  async function handleSyllabusBlur(text: string) {
+    if (!subject || text === (subject.syllabusText ?? '')) return
+    try {
+      const updated = await studyService.updateSubject(subject.id, {
+        syllabusText: text,
+      })
+      setSubject(updated)
+    } catch (error) {
+      toast.error(getErrMsg(error, 'Không thể lưu đề cương lúc này.'))
+    }
   }
 
-  function handleDeleteStage(stageId: string) {
+  async function handleToggleVisibility() {
     if (!subject) return
-    setWorkspace(studyService.deleteStage(userId, subject.id, stageId))
+    const nextPublic = !subject.isPublic
+    try {
+      const updated = await studyService.updateSubject(subject.id, {
+        isPublic: nextPublic,
+      })
+      setSubject(updated)
+      toast.success(
+        nextPublic
+          ? 'Đã chuyển khóa học sang Công khai trên Thư viện.'
+          : 'Đã chuyển khóa học sang Riêng tư.',
+      )
+    } catch (error) {
+      toast.error(getErrMsg(error, 'Không thể cập nhật trạng thái công khai.'))
+    }
   }
 
-  function handleAddStage(title: string) {
+  async function handleToggleStage(stageId: string) {
     if (!subject) return
-    setWorkspace(studyService.addStage(userId, subject.id, title))
+    const target = subject.stages.find((s) => s.id === stageId)
+    if (!target) return
+    try {
+      setSubject(
+        await studyService.toggleStage(subject.id, stageId, !target.completed),
+      )
+    } catch (error) {
+      toast.error(getErrMsg(error, 'Không thể cập nhật trạng thái chặng.'))
+    }
+  }
+
+  async function handleUpdateStageNote(stageId: string, note: string) {
+    if (!subject) return
+    try {
+      setSubject(await studyService.updateStageNote(subject.id, stageId, note))
+    } catch (error) {
+      toast.error(getErrMsg(error, 'Không thể lưu ghi chú chặng.'))
+    }
+  }
+
+  async function handleDeleteStage(stageId: string) {
+    if (!subject) return
+    try {
+      setSubject(await studyService.deleteStage(subject.id, stageId))
+    } catch (error) {
+      toast.error(getErrMsg(error, 'Không thể xóa chặng học.'))
+    }
+  }
+
+  async function handleAddStage(title: string) {
+    if (!subject) return
+    try {
+      setSubject(await studyService.addStage(subject.id, title))
+    } catch (error) {
+      toast.error(getErrMsg(error, 'Không thể thêm chặng mới.'))
+    }
   }
 
   function handleAskAiForStage(stageTitle: string) {
-    setAiInitialPrompt(`Giải thích trọng tâm chặng “${stageTitle}” và những ý cần nhớ khi đi thi.`)
+    setAiInitialPrompt(
+      `Giải thích trọng tâm chặng “${stageTitle}” và những ý cần nhớ khi đi thi.`,
+    )
     setAiSheetOpen(true)
   }
 
   return (
     <DashboardShell>
-      {/* Course Header */}
       <header className="flex flex-col gap-4">
-        <nav aria-label="Đường dẫn" className="flex items-center gap-2 text-xs text-muted-foreground">
+        <nav
+          aria-label="Đường dẫn"
+          className="flex items-center gap-2 text-xs text-muted-foreground"
+        >
           <Link
             to="/"
             className="inline-flex items-center gap-1 rounded-sm hover:text-foreground focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
@@ -176,6 +255,26 @@ export function CourseDetailPage() {
             ) : null}
 
             <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              {subject.categoryName ? (
+                <Badge variant="secondary">{subject.categoryName}</Badge>
+              ) : null}
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                className="h-6 gap-1 rounded-full bg-card px-2.5 text-xs font-medium"
+                onClick={() => void handleToggleVisibility()}
+              >
+                {subject.isPublic ? (
+                  <GlobeIcon className="size-3 text-primary" aria-hidden="true" />
+                ) : (
+                  <LockIcon
+                    className="size-3 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                )}
+                {subject.isPublic ? 'Công khai' : 'Riêng tư'}
+              </Button>
               {daysLeft !== null && daysLeft >= 0 ? (
                 <Badge className="bg-pillar-essay-bg text-pillar-essay-fg hover:bg-pillar-essay-bg tabular-nums">
                   <CalendarIcon className="mr-1 size-3" aria-hidden="true" />
@@ -224,8 +323,11 @@ export function CourseDetailPage() {
         />
       </header>
 
-      {/* Center Workspace Tabs */}
-      <Tabs value={currentTab} onValueChange={setTab} className="flex flex-col gap-5">
+      <Tabs
+        value={currentTab}
+        onValueChange={setTab}
+        className="flex flex-col gap-5"
+      >
         <TabsList className="w-full justify-start sm:w-fit">
           <TabsTrigger value="roadmap" className="gap-1.5">
             <RouteIcon className="size-4" aria-hidden="true" />
@@ -245,10 +347,12 @@ export function CourseDetailPage() {
           <CourseRoadmapList
             courseId={subject.id}
             stages={subject.stages}
-            onToggleStage={handleToggleStage}
-            onUpdateStageNote={handleUpdateStageNote}
-            onDeleteStage={handleDeleteStage}
-            onAddStage={handleAddStage}
+            hasDocuments={documents.length > 0}
+            onOpenDocuments={() => setDocsDialogOpen(true)}
+            onToggleStage={(id) => void handleToggleStage(id)}
+            onUpdateStageNote={(id, note) => void handleUpdateStageNote(id, note)}
+            onDeleteStage={(id) => void handleDeleteStage(id)}
+            onAddStage={(title) => void handleAddStage(title)}
             onStartQuizForStage={(title) => {
               setFocusedStageTitle(title)
               setTab('quiz')
@@ -284,24 +388,25 @@ export function CourseDetailPage() {
         </TabsContent>
       </Tabs>
 
-      {/* Documents Management Modal */}
       <CourseDocumentsDialog
+        key={`${subject.id}-${syllabusText.length}`}
         open={docsDialogOpen}
         onOpenChange={setDocsDialogOpen}
+        courseId={subject.id}
         courseName={subject.name}
         documents={documents}
         syllabusText={syllabusText}
-        onAddDocuments={handleAddDocuments}
-        onRemoveDocument={handleRemoveDocument}
-        onSyllabusChange={handleSyllabusChange}
-        onApplyStages={handleApplyStages}
+        onDocumentUploaded={handleDocumentUploaded}
+        onDocumentDeleted={handleDocumentDeleted}
+        onSyllabusBlur={(text) => void handleSyllabusBlur(text)}
+        onCourseUpdated={setSubject}
       />
 
-      {/* Right Slide-Over AI Tutor Sheet */}
       <AiTutorSheet
         key={aiInitialPrompt ?? 'default'}
         open={aiSheetOpen}
         onOpenChange={setAiSheetOpen}
+        courseId={subject.id}
         courseName={subject.name}
         documents={documents}
         stages={subject.stages}

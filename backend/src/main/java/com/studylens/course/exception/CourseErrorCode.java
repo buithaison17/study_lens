@@ -1,0 +1,15 @@
+package com.studylens.course.exception;
+
+public enum CourseErrorCode {
+    COURSE_NOT_FOUND,
+    CATEGORY_NOT_FOUND,
+    STAGE_NOT_FOUND,
+    LESSON_NOT_FOUND,
+    DOCUMENT_NOT_FOUND,
+    UNSUPPORTED_FILE_TYPE,
+    FILE_TOO_LARGE,
+    DOCUMENT_EXTRACTION_FAILED,
+    AI_NOT_CONFIGURED,
+    AI_RATE_LIMITED,
+    AI_UPSTREAM_ERROR
+}

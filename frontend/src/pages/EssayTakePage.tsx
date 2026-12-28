@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   Link,
   useLocation,
@@ -6,6 +6,7 @@ import {
   useSearchParams,
 } from 'react-router-dom'
 import { cn } from 'cn'
+import { toast } from 'sonner'
 import {
   AlertTriangleIcon,
   ArrowLeftIcon,
@@ -36,14 +37,15 @@ import {
 } from '@/components/ui/empty'
 import { Field, FieldLabel } from '@/components/ui/field'
 import { Separator } from '@/components/ui/separator'
+import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
-import { authService } from '@/services/authService'
+import { ApiClientError } from '@/lib/apiClient'
 import {
   courseAiService,
   type EssayPromptStyle,
   type GeneratedEssayExercise,
 } from '@/services/courseAiService'
-import { studyService } from '@/services/studyService'
+import { studyService, type StudySubject } from '@/services/studyService'
 
 export interface ActiveEssaySession {
   courseId: string
@@ -86,10 +88,63 @@ export function EssayTakePage() {
   const [searchParams] = useSearchParams()
   const attemptId = searchParams.get('attempt')
 
-  const user = authService.getCurrentUser()
-  const userId = user?.id ?? 'guest'
-  const workspace = studyService.getWorkspace(userId)
-  const subject = workspace.subjects.find((s) => s.id === courseId)
+  const [subject, setSubject] = useState<StudySubject | null>(null)
+  const [isLoading, setIsLoading] = useState(() => Boolean(courseId))
+  const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const [checkedMap, setCheckedMap] = useState<
+    Record<string, Record<number, boolean>>
+  >({})
+  const [submitted, setSubmitted] = useState<boolean>(false)
+  const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false)
+
+  useEffect(() => {
+    if (!courseId) return
+    let active = true
+    studyService
+      .getCourse(courseId)
+      .then((data) => {
+        if (!active) return
+        setSubject(data)
+        if (attemptId) {
+          const attempt = data.essayHistory?.find((h) => h.id === attemptId)
+          if (attempt) {
+            const nextDrafts: Record<string, string> = {}
+            const nextChecked: Record<string, Record<number, boolean>> = {}
+            if (attempt.items && attempt.items.length > 0) {
+              attempt.items.forEach((item, idx) => {
+                const key = `${attempt.id}_e_${idx}`
+                nextDrafts[key] = item.draft
+                const map: Record<number, boolean> = {}
+                item.checkedIndices.forEach((i) => {
+                  map[i] = true
+                })
+                nextChecked[key] = map
+              })
+            } else {
+              const key = `${attempt.id}_e_0`
+              nextDrafts[key] = attempt.draft
+              const map: Record<number, boolean> = {}
+              for (let i = 0; i < attempt.checkedCount; i += 1) {
+                map[i] = true
+              }
+              nextChecked[key] = map
+            }
+            setDrafts(nextDrafts)
+            setCheckedMap(nextChecked)
+            setSubmitted(true)
+          }
+        }
+      })
+      .catch(() => {
+        if (active) setSubject(null)
+      })
+      .finally(() => {
+        if (active) setIsLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [courseId, attemptId])
 
   const historicalAttempt = attemptId
     ? subject?.essayHistory?.find((h) => h.id === attemptId) ?? null
@@ -126,44 +181,16 @@ export function EssayTakePage() {
       }
     : (stateSession ?? readActiveEssaySession(courseId))
 
-  const [drafts, setDrafts] = useState<Record<string, string>>(() => {
-    if (!historicalAttempt) return {}
-    const initial: Record<string, string> = {}
-    if (historicalAttempt.items && historicalAttempt.items.length > 0) {
-      historicalAttempt.items.forEach((item, idx) => {
-        initial[`${historicalAttempt.id}_e_${idx}`] = item.draft
-      })
-    } else {
-      initial[`${historicalAttempt.id}_e_0`] = historicalAttempt.draft
-    }
-    return initial
-  })
-
-  const [checkedMap, setCheckedMap] = useState<
-    Record<string, Record<number, boolean>>
-  >(() => {
-    if (!historicalAttempt) return {}
-    const initial: Record<string, Record<number, boolean>> = {}
-    if (historicalAttempt.items && historicalAttempt.items.length > 0) {
-      historicalAttempt.items.forEach((item, idx) => {
-        const map: Record<number, boolean> = {}
-        item.checkedIndices.forEach((i) => {
-          map[i] = true
-        })
-        initial[`${historicalAttempt.id}_e_${idx}`] = map
-      })
-    } else {
-      const map: Record<number, boolean> = {}
-      for (let i = 0; i < historicalAttempt.checkedCount; i += 1) {
-        map[i] = true
-      }
-      initial[`${historicalAttempt.id}_e_0`] = map
-    }
-    return initial
-  })
-
-  const [submitted, setSubmitted] = useState<boolean>(Boolean(historicalAttempt))
-  const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false)
+  if (isLoading) {
+    return (
+      <div className="flex min-h-dvh items-center justify-center bg-background">
+        <div className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Spinner className="size-4" />
+          <span>Đang tải đề Tự luận…</span>
+        </div>
+      </div>
+    )
+  }
 
   if (!subject || !activeSession || activeSession.exercises.length === 0) {
     return (
@@ -238,13 +265,14 @@ export function EssayTakePage() {
     })
   }
 
-  function handleConfirmSubmit() {
+  async function handleConfirmSubmit() {
     if (!subject || !activeSession) return
     setConfirmSubmitOpen(false)
     setSubmitted(true)
 
     const firstEval = evaluations[0]
-    studyService.saveEssayAttempt(userId, subject.id, {
+    try {
+      await studyService.saveEssayAttempt(subject.id, {
       stageTitle: activeSession.stageTitle,
       style: activeSession.style,
       prompt: firstEval.exercise.prompt,
@@ -264,6 +292,14 @@ export function EssayTakePage() {
         aiFeedback: ev.feedback,
       })),
     })
+      toast.success('Đã lưu bài tự luận vào lịch sử khóa học.')
+    } catch (error) {
+      toast.error(
+        error instanceof ApiClientError
+          ? error.message
+          : 'Đã chấm bài nhưng chưa lưu được vào máy chủ.',
+      )
+    }
 
     window.scrollTo({
       top: 0,

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { cn } from 'cn'
 import { DashboardShell } from '@/components/dashboard/DashboardShell'
@@ -6,7 +6,6 @@ import { LiveMeetingRoom } from '@/components/study-with-me/LiveMeetingRoom'
 import { RoomLobbyView } from '@/components/study-with-me/RoomLobbyView'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { buttonVariants } from '@/components/ui/button'
-import { authService } from '@/services/authService'
 import {
   formatCurrentTimeLabel,
   studyRoomService,
@@ -15,15 +14,29 @@ import {
   type StudyRoom,
 } from '@/services/studyRoomService'
 import { studyService, type StudyWorkspaceData } from '@/services/studyService'
+import { useAuthStore } from '@/stores/useAuthStore'
 
 export function StudyWithMePage() {
-  const user = authService.getCurrentUser()
-  const userId = user?.id ?? 'guest'
+  const user = useAuthStore((s) => s.user)
   const userName = user?.fullName ?? 'Bạn học'
 
-  const [workspace, setWorkspace] = useState<StudyWorkspaceData>(() =>
-    studyService.getWorkspace(userId),
-  )
+  const [workspace, setWorkspace] = useState<StudyWorkspaceData>({
+    subjects: [],
+    activeDates: [],
+  })
+
+  useEffect(() => {
+    let active = true
+    studyService
+      .getWorkspace()
+      .then((data) => {
+        if (active) setWorkspace(data)
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [])
   const [rooms, setRooms] = useState<StudyRoom[]>(() =>
     studyRoomService.getInitialRooms(),
   )
@@ -179,9 +192,11 @@ export function StudyWithMePage() {
           userName={userName}
           userSubject={primarySubjectName}
           onLeave={() => setActiveRoomId(null)}
-          onRecordFocusSession={() =>
-            setWorkspace(studyService.recordFocusSession(userId))
-          }
+          onRecordFocusSession={() => {
+            void studyService.recordFocusSession().then((activeDates) =>
+              setWorkspace((prev) => ({ ...prev, activeDates })),
+            )
+          }}
           onKickParticipant={handleKickParticipant}
           onUnbanParticipant={handleUnbanParticipant}
           onSendMessage={handleSendMessage}

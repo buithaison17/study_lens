@@ -14,7 +14,6 @@ import { Button, buttonVariants } from '@/components/ui/button'
 import {
   formatLearnersCount,
   type CommunityCourse,
-  type CourseCategory,
 } from '@/services/libraryService'
 
 interface LibraryCourseCardProps {
@@ -25,12 +24,17 @@ interface LibraryCourseCardProps {
   onSave: (course: CommunityCourse) => void
 }
 
-const CATEGORY_BADGE_STYLES: Record<CourseCategory, string> = {
+const CATEGORY_BADGE_STYLES: Record<string, string> = {
   'Kinh tế': 'bg-pillar-roadmap-bg text-pillar-roadmap-fg hover:bg-pillar-roadmap-bg',
   CNTT: 'bg-pillar-quiz-bg text-pillar-quiz-fg hover:bg-pillar-quiz-bg',
   'Toán đại cương': 'bg-bento-focus-bg text-bento-focus-fg hover:bg-bento-focus-bg',
   'Pháp luật': 'bg-pillar-essay-bg text-pillar-essay-fg hover:bg-pillar-essay-bg',
   'Ngoại ngữ': 'bg-bento-library-bg text-bento-library-fg hover:bg-bento-library-bg',
+  Marketing: 'bg-pillar-essay-bg text-pillar-essay-fg hover:bg-pillar-essay-bg',
+  'Tài chính – Kế toán': 'bg-pillar-roadmap-bg text-pillar-roadmap-fg hover:bg-pillar-roadmap-bg',
+  'Kỹ thuật': 'bg-bento-focus-bg text-bento-focus-fg hover:bg-bento-focus-bg',
+  'Y dược': 'bg-pillar-quiz-bg text-pillar-quiz-fg hover:bg-pillar-quiz-bg',
+  Khác: 'bg-secondary text-secondary-foreground hover:bg-secondary',
 }
 
 function getAuthorInitials(name: string): string {
@@ -56,7 +60,12 @@ export function LibraryCourseCard({
       <div className="flex flex-col gap-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
-            <Badge className={CATEGORY_BADGE_STYLES[course.category]}>
+            <Badge
+              className={
+                CATEGORY_BADGE_STYLES[course.category] ??
+                'bg-secondary text-secondary-foreground hover:bg-secondary'
+              }
+            >
               {course.category}
             </Badge>
             {showHotBadge ? (
