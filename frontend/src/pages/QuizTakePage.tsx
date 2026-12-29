@@ -13,7 +13,9 @@ import {
   BookOpenIcon,
   CheckCircle2Icon,
   ListChecksIcon,
+  RefreshCwIcon,
   RotateCcwIcon,
+  SparklesIcon,
   XCircleIcon,
 } from 'lucide-react'
 import {
@@ -37,17 +39,28 @@ import {
   EmptyTitle,
 } from '@/components/ui/empty'
 import { Separator } from '@/components/ui/separator'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { ApiClientError } from '@/lib/apiClient'
-import type {
-  GeneratedQuizQuestion,
-  QuizDifficulty,
+import {
+  courseAiService,
+  type GeneratedQuizQuestion,
+  type QuizDifficulty,
 } from '@/services/courseAiService'
-import { studyService, type StudySubject } from '@/services/studyService'
+import {
+  cleanLessonTitle,
+  studyService,
+  type QuizWeaknessAnalysis,
+  type StudySubject,
+} from '@/services/studyService'
 
 export interface ActiveQuizSession {
+  attemptId?: string
   courseId: string
+  stageId?: string
   stageTitle: string
+  lessonId?: string
+  lessonTitle?: string
   difficulty: QuizDifficulty
   questions: GeneratedQuizQuestion[]
 }
@@ -90,7 +103,15 @@ export function QuizTakePage() {
   const [isLoading, setIsLoading] = useState(() => Boolean(courseId))
   const [answers, setAnswers] = useState<Record<string, number>>({})
   const [submitted, setSubmitted] = useState<boolean>(false)
+  const [isRetaking, setIsRetaking] = useState<boolean>(false)
   const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false)
+  const [persistedAttemptId, setPersistedAttemptId] = useState<
+    string | undefined
+  >(undefined)
+  const [weaknessAnalysis, setWeaknessAnalysis] =
+    useState<QuizWeaknessAnalysis | null>(null)
+  const [isAnalyzingWeakness, setIsAnalyzingWeakness] = useState(false)
+  const [weaknessError, setWeaknessError] = useState<string | null>(null)
 
   useEffect(() => {
     if (!courseId) return
@@ -110,7 +131,10 @@ export function QuizTakePage() {
               }
             })
             setAnswers(initial)
-            setSubmitted(true)
+            setSubmitted(attempt.submitted !== false)
+            setPersistedAttemptId(attempt.id)
+            setWeaknessAnalysis(attempt.weaknessAnalysis ?? null)
+            setWeaknessError(null)
           }
         }
       })
@@ -133,8 +157,12 @@ export function QuizTakePage() {
     ?.session
   const activeSession: ActiveQuizSession | null = historicalAttempt
     ? {
+        attemptId: historicalAttempt.submitted === false ? historicalAttempt.id : undefined,
         courseId: courseId ?? '',
+        stageId: historicalAttempt.stageId,
         stageTitle: historicalAttempt.stageTitle,
+        lessonId: historicalAttempt.lessonId,
+        lessonTitle: historicalAttempt.lessonTitle,
         difficulty: historicalAttempt.difficulty,
         questions: historicalAttempt.questions.map((q, idx) => ({
           id: `${historicalAttempt.id}_q_${idx}`,
@@ -201,10 +229,65 @@ export function QuizTakePage() {
     .map((q, idx) => ({
       questionNumber: idx + 1,
       prompt: q.prompt,
+      options: q.options,
+      selectedIndex: answers[q.id] ?? -1,
+      correctIndex: q.correctIndex,
       explanation: q.explanation,
       isMissed: answers[q.id] !== q.correctIndex,
     }))
     .filter((item) => item.isMissed)
+
+  async function runWeaknessAnalysis(
+    targetAttemptId?: string,
+    overrideMissed = missedItems,
+  ) {
+    if (!subject || !activeSession || overrideMissed.length === 0) return
+    setIsAnalyzingWeakness(true)
+    setWeaknessError(null)
+    const resolvedAttemptId =
+      targetAttemptId ??
+      persistedAttemptId ??
+      (isRetaking ? undefined : activeSession.attemptId)
+    try {
+      const analysis = await courseAiService.analyzeQuizWeaknesses({
+        courseId: subject.id,
+        attemptId: resolvedAttemptId,
+        stageTitle: activeSession.stageTitle,
+        lessonTitle: activeSession.lessonTitle,
+        missedQuestions: overrideMissed.map((item) => ({
+          questionNumber: item.questionNumber,
+          prompt: item.prompt,
+          options: item.options,
+          selectedIndex: item.selectedIndex,
+          correctIndex: item.correctIndex,
+          explanation: item.explanation,
+        })),
+      })
+      setWeaknessAnalysis(analysis)
+      if (resolvedAttemptId) {
+        setSubject((prev) =>
+          prev
+            ? {
+                ...prev,
+                quizHistory: prev.quizHistory?.map((item) =>
+                  item.id === resolvedAttemptId
+                    ? { ...item, weaknessAnalysis: analysis }
+                    : item,
+                ),
+              }
+            : prev,
+        )
+      }
+    } catch (error) {
+      setWeaknessError(
+        error instanceof ApiClientError
+          ? error.message
+          : 'AI chưa thể phân tích điểm yếu lúc này. Bạn có thể thử lại sau.',
+      )
+    } finally {
+      setIsAnalyzingWeakness(false)
+    }
+  }
 
   const masteryVerdict =
     percent >= 85
@@ -227,11 +310,23 @@ export function QuizTakePage() {
 
   async function handleConfirmSubmit() {
     if (!subject || !activeSession) return
+    const currentMissed = missedItems
     setConfirmSubmitOpen(false)
     setSubmitted(true)
+    setWeaknessAnalysis(null)
+    setWeaknessError(null)
+
+    let savedAttemptId: string | undefined = isRetaking
+      ? undefined
+      : activeSession.attemptId
+
     try {
-      await studyService.saveQuizAttempt(subject.id, {
+      const updatedCourse = await studyService.saveQuizAttempt(subject.id, {
+        attemptId: savedAttemptId,
+        stageId: activeSession.stageId,
         stageTitle: activeSession.stageTitle,
+        lessonId: activeSession.lessonId,
+        lessonTitle: activeSession.lessonTitle,
         difficulty: activeSession.difficulty,
         score,
         totalQuestions: questions.length,
@@ -243,6 +338,14 @@ export function QuizTakePage() {
           explanation: q.explanation,
         })),
       })
+      setSubject(updatedCourse)
+      const matchedId =
+        savedAttemptId &&
+        updatedCourse.quizHistory?.some((h) => h.id === savedAttemptId)
+          ? savedAttemptId
+          : updatedCourse.quizHistory?.[0]?.id
+      savedAttemptId = matchedId
+      setPersistedAttemptId(matchedId)
       toast.success('Đã lưu kết quả Quiz vào lịch sử khóa học.')
     } catch (error) {
       toast.error(
@@ -251,6 +354,11 @@ export function QuizTakePage() {
           : 'Đã chấm bài nhưng chưa lưu được vào máy chủ.',
       )
     }
+
+    if (currentMissed.length > 0) {
+      void runWeaknessAnalysis(savedAttemptId, currentMissed)
+    }
+
     window.scrollTo({
       top: 0,
       behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -262,6 +370,11 @@ export function QuizTakePage() {
   function handleRetry() {
     setAnswers({})
     setSubmitted(false)
+    setIsRetaking(true)
+    setPersistedAttemptId(undefined)
+    setWeaknessAnalysis(null)
+    setWeaknessError(null)
+    setIsAnalyzingWeakness(false)
   }
 
   return (
@@ -370,43 +483,228 @@ export function QuizTakePage() {
                   </Link>
                 </div>
               ) : (
-                <div className="flex flex-col gap-3 rounded-xl border border-bento-streak-border bg-bento-streak-bg p-4">
-                  <div className="flex items-center gap-2 text-sm font-semibold text-pillar-essay-fg">
-                    <AlertTriangleIcon className="size-4 shrink-0" aria-hidden="true" />
-                    <span>
-                      Phần kiến thức cần bổ sung ({missedItems.length} điểm yếu)
-                    </span>
-                  </div>
-                  <ul className="flex flex-col gap-2.5">
-                    {missedItems.map((item) => (
-                      <li
-                        key={item.questionNumber}
-                        className="flex flex-col justify-between gap-2 rounded-xl bg-card/90 p-3.5 text-xs sm:flex-row sm:items-start"
+                <div className="flex flex-col gap-3.5 rounded-xl border border-bento-streak-border bg-bento-streak-bg p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-sm font-semibold text-pillar-essay-fg">
+                      <SparklesIcon
+                        className="size-4 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>
+                        {weaknessAnalysis
+                          ? `AI chẩn đoán kiến thức cần bổ sung (${weaknessAnalysis.weakAreas.length} mảng yếu)`
+                          : `Phần kiến thức cần bổ sung (${missedItems.length} câu cần xem lại)`}
+                      </span>
+                    </div>
+
+                    {!isAnalyzingWeakness ? (
+                      <Button
+                        type="button"
+                        variant={weaknessAnalysis ? 'outline' : 'default'}
+                        size="xs"
+                        className={cn(
+                          weaknessAnalysis ? 'bg-card' : 'auth-pressable',
+                        )}
+                        onClick={() => void runWeaknessAnalysis()}
                       >
-                        <div className="flex min-w-0 flex-1 flex-col gap-1">
-                          <span className="font-semibold text-foreground">
-                            Câu {item.questionNumber}:{' '}
-                            <InlineRichText text={item.prompt} />
+                        {weaknessAnalysis ? (
+                          <>
+                            <RefreshCwIcon
+                              data-icon="inline-start"
+                              aria-hidden="true"
+                            />
+                            Phân tích lại
+                          </>
+                        ) : (
+                          <>
+                            <SparklesIcon
+                              data-icon="inline-start"
+                              aria-hidden="true"
+                            />
+                            AI phân tích điểm yếu
+                          </>
+                        )}
+                      </Button>
+                    ) : null}
+                  </div>
+
+                  {isAnalyzingWeakness ? (
+                    <div className="flex flex-col gap-3 rounded-xl bg-card/90 p-4">
+                      <div className="flex items-center gap-2 text-xs font-medium text-pillar-essay-fg">
+                        <Spinner className="size-4" />
+                        <span>
+                          AI đang đọc {missedItems.length} câu làm sai để chẩn
+                          đoán lỗ hổng kiến thức và gợi ý bài cần ôn lại…
+                        </span>
+                      </div>
+                      <div className="flex flex-col gap-2">
+                        <Skeleton className="h-4 w-3/4" />
+                        <Skeleton className="h-3.5 w-full" />
+                        <Skeleton className="h-3.5 w-5/6" />
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        {missedItems.map((item) => (
+                          <Button
+                            key={item.questionNumber}
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            className="bg-card"
+                            onClick={() =>
+                              scrollToQuestion(item.questionNumber - 1)
+                            }
+                          >
+                            Xem câu {item.questionNumber}
+                          </Button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : weaknessAnalysis ? (
+                    <div className="flex flex-col gap-3">
+                      <p className="rounded-xl bg-card/85 px-3.5 py-2.5 text-sm leading-relaxed text-foreground">
+                        <InlineRichText text={weaknessAnalysis.summary} />
+                      </p>
+
+                      <ul className="flex flex-col gap-2.5">
+                        {weaknessAnalysis.weakAreas.map((area, areaIdx) => {
+                          const lessonHref = area.suggestedStageId
+                            ? area.suggestedLessonId
+                              ? `/courses/${encodeURIComponent(subject.id)}/stage/${encodeURIComponent(area.suggestedStageId)}?lesson=${encodeURIComponent(area.suggestedLessonId)}`
+                              : `/courses/${encodeURIComponent(subject.id)}/stage/${encodeURIComponent(area.suggestedStageId)}`
+                            : null
+                          const lessonLabel = area.suggestedLessonTitle
+                            ? cleanLessonTitle(area.suggestedLessonTitle)
+                            : ''
+
+                          return (
+                            <li
+                              key={`${area.topic}-${areaIdx}`}
+                              className="flex flex-col gap-2 rounded-xl bg-card/95 p-3.5 text-xs"
+                            >
+                              <div className="flex flex-wrap items-start justify-between gap-2">
+                                <h3 className="text-sm font-semibold text-foreground">
+                                  <InlineRichText text={area.topic} />
+                                </h3>
+                                {area.questionNumbers.length > 0 ? (
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {area.questionNumbers.map((num) => (
+                                      <Button
+                                        key={num}
+                                        type="button"
+                                        variant="outline"
+                                        size="xs"
+                                        className="bg-card tabular-nums"
+                                        onClick={() =>
+                                          scrollToQuestion(num - 1)
+                                        }
+                                      >
+                                        Câu {num}
+                                      </Button>
+                                    ))}
+                                  </div>
+                                ) : null}
+                              </div>
+
+                              {area.whyMistaken ? (
+                                <p className="leading-relaxed text-muted-foreground">
+                                  <span className="font-medium text-foreground">
+                                    Lý do hay nhầm:{' '}
+                                  </span>
+                                  <InlineRichText text={area.whyMistaken} />
+                                </p>
+                              ) : null}
+
+                              {area.studyAction ? (
+                                <p className="leading-relaxed text-pillar-essay-fg">
+                                  <span className="font-semibold">
+                                    Cần bổ sung:{' '}
+                                  </span>
+                                  <InlineRichText text={area.studyAction} />
+                                </p>
+                              ) : null}
+
+                              {lessonHref ? (
+                                <div className="pt-1">
+                                  <Link
+                                    to={lessonHref}
+                                    className={cn(
+                                      buttonVariants({
+                                        variant: 'outline',
+                                        size: 'xs',
+                                      }),
+                                      'bg-card font-medium text-primary hover:text-primary',
+                                    )}
+                                  >
+                                    <BookOpenIcon
+                                      data-icon="inline-start"
+                                      aria-hidden="true"
+                                    />
+                                    {lessonLabel
+                                      ? `Ôn lại bài: ${lessonLabel}`
+                                      : 'Ôn lại chặng liên quan'}
+                                  </Link>
+                                </div>
+                              ) : null}
+                            </li>
+                          )
+                        })}
+                      </ul>
+                    </div>
+                  ) : (
+                    <>
+                      {weaknessError ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-card/90 px-3.5 py-2.5 text-xs text-destructive">
+                          <span className="flex items-center gap-1.5">
+                            <AlertTriangleIcon
+                              className="size-4 shrink-0"
+                              aria-hidden="true"
+                            />
+                            {weaknessError}
                           </span>
-                          <span className="leading-relaxed text-pillar-essay-fg">
-                            Cần ôn kỹ:{' '}
-                            <InlineRichText text={item.explanation} />
-                          </span>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            className="bg-card"
+                            onClick={() => void runWeaknessAnalysis()}
+                          >
+                            Thử lại
+                          </Button>
                         </div>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="xs"
-                          className="shrink-0 bg-card"
-                          onClick={() =>
-                            scrollToQuestion(item.questionNumber - 1)
-                          }
-                        >
-                          Xem câu {item.questionNumber}
-                        </Button>
-                      </li>
-                    ))}
-                  </ul>
+                      ) : null}
+
+                      <ul className="flex flex-col gap-2.5">
+                        {missedItems.map((item) => (
+                          <li
+                            key={item.questionNumber}
+                            className="flex flex-col justify-between gap-2 rounded-xl bg-card/90 p-3.5 text-xs sm:flex-row sm:items-start"
+                          >
+                            <div className="flex min-w-0 flex-1 flex-col gap-1">
+                              <span className="font-semibold text-foreground">
+                                Câu {item.questionNumber}:{' '}
+                                <InlineRichText text={item.prompt} />
+                              </span>
+                              <span className="leading-relaxed text-pillar-essay-fg">
+                                Cần ôn kỹ:{' '}
+                                <InlineRichText text={item.explanation} />
+                              </span>
+                            </div>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              className="shrink-0 bg-card"
+                              onClick={() =>
+                                scrollToQuestion(item.questionNumber - 1)
+                              }
+                            >
+                              Xem câu {item.questionNumber}
+                            </Button>
+                          </li>
+                        ))}
+                      </ul>
+                    </>
+                  )}
                 </div>
               )}
             </section>

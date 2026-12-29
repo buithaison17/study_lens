@@ -6,10 +6,25 @@ import {
   HistoryIcon,
   SparklesIcon,
 } from 'lucide-react'
+import { toast } from 'sonner'
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
+import {
+  Field,
+  FieldContent,
+  FieldDescription,
+  FieldLabel,
+} from '@/components/ui/field'
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
-import { toast } from 'sonner'
+import { Switch } from '@/components/ui/switch'
 import { ApiClientError } from '@/lib/apiClient'
 import {
   saveActiveQuizSession,
@@ -19,9 +34,11 @@ import {
   courseAiService,
   type QuizDifficulty,
 } from '@/services/courseAiService'
-import type {
-  CompletedQuizRecord,
-  StudyStage,
+import {
+  cleanLessonTitle,
+  cleanStageTitle,
+  type CompletedQuizRecord,
+  type StudyStage,
 } from '@/services/studyService'
 
 interface CourseQuizGeneratorProps {
@@ -67,37 +84,74 @@ export function CourseQuizGenerator({
   initialStageTitle,
 }: CourseQuizGeneratorProps) {
   const navigate = useNavigate()
+  const allCourseOption = `Toàn bộ ${courseName}`
   const [selectedStage, setSelectedStage] = useState<string>(
-    initialStageTitle || stages[0]?.title || `Toàn bộ ${courseName}`,
+    initialStageTitle || stages[0]?.title || allCourseOption,
   )
+  const [selectedLessonId, setSelectedLessonId] = useState<string>('all')
   const [count, setCount] = useState<number>(5)
   const [difficulty, setDifficulty] = useState<QuizDifficulty>('medium')
+  const [reuseQuestionBank, setReuseQuestionBank] = useState<boolean>(true)
   const [isGenerating, setIsGenerating] = useState(false)
 
+  const matchedStage = stages.find((s) => s.title === selectedStage)
+  const stageLessons = matchedStage?.lessons ?? []
+  const matchedLesson = stageLessons.find((l) => l.id === selectedLessonId)
+
   const stageOptions = [
-    `Toàn bộ ${courseName}`,
-    ...stages.map((s) => s.title),
+    { value: allCourseOption, label: allCourseOption },
+    ...stages.map((s, idx) => ({
+      value: s.title,
+      label: `Chặng ${String(idx + 1).padStart(2, '0')}: ${cleanStageTitle(s.title)}`,
+    })),
   ]
+
+  const selectedStageLabel =
+    stageOptions.find((opt) => opt.value === selectedStage)?.label ??
+    selectedStage
+
+  const selectedLessonLabel = matchedLesson
+    ? cleanLessonTitle(matchedLesson.title)
+    : 'Tất cả bài trong chặng'
+
+  function handleStageChange(nextStage: string | null) {
+    if (!nextStage) return
+    setSelectedStage(nextStage)
+    setSelectedLessonId('all')
+  }
 
   async function handleGenerateAndStart() {
     setIsGenerating(true)
     try {
-      const matchedStage = stages.find((s) => s.title === selectedStage)
+      const lessonTitle = matchedLesson
+        ? cleanLessonTitle(matchedLesson.title)
+        : undefined
       const questions = await courseAiService.generateQuiz({
         courseId,
         stageId: matchedStage?.id,
         stageTitle: selectedStage,
+        lessonId: matchedLesson?.id,
+        lessonTitle,
         count,
         difficulty,
+        reuseQuestionBank,
       })
+      const draftAttemptId = questions[0]?.attemptId
       const session: ActiveQuizSession = {
+        attemptId: draftAttemptId,
         courseId,
+        stageId: matchedStage?.id,
         stageTitle: selectedStage,
+        lessonId: matchedLesson?.id,
+        lessonTitle,
         difficulty,
         questions,
       }
       saveActiveQuizSession(session)
-      navigate(`/courses/${encodeURIComponent(courseId)}/quiz`, {
+      const targetUrl = draftAttemptId
+        ? `/courses/${encodeURIComponent(courseId)}/quiz?attempt=${encodeURIComponent(draftAttemptId)}`
+        : `/courses/${encodeURIComponent(courseId)}/quiz`
+      navigate(targetUrl, {
         state: { session },
       })
     } catch (error) {
@@ -123,31 +177,65 @@ export function CourseQuizGenerator({
             Tạo bộ Quiz từ tài liệu &amp; lộ trình
           </h2>
           <p className="text-xs text-muted-foreground">
-            Chọn chặng cần ôn, số lượng câu và độ khó để mở sang trang làm bài Quiz
-            chuyên biệt có bảng số câu hỏi dạng lưới bên phải.
+            Chọn chặng hoặc bài học cụ thể, số lượng câu và độ khó để mở sang
+            trang làm bài Quiz riêng của bạn.
           </p>
         </div>
 
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
           <div className="flex flex-col gap-1.5">
             <label
               htmlFor="quiz-stage-select"
               className="text-xs font-medium text-muted-foreground"
             >
-              Phạm vi ôn tập
+              Phạm vi chặng
             </label>
-            <select
-              id="quiz-stage-select"
-              value={selectedStage}
-              onChange={(e) => setSelectedStage(e.target.value)}
-              className="h-10 rounded-lg border border-input bg-background px-3 text-sm text-foreground focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            <Select value={selectedStage} onValueChange={handleStageChange}>
+              <SelectTrigger id="quiz-stage-select" className="h-10 w-full bg-background">
+                <SelectValue>{selectedStageLabel}</SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  {stageOptions.map((opt) => (
+                    <SelectItem key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <label
+              htmlFor="quiz-lesson-select"
+              className="text-xs font-medium text-muted-foreground"
             >
-              {stageOptions.map((opt) => (
-                <option key={opt} value={opt}>
-                  {opt}
-                </option>
-              ))}
-            </select>
+              Bài học cụ thể
+            </label>
+            <Select
+              value={selectedLessonId}
+              disabled={stageLessons.length === 0}
+              onValueChange={(val) => setSelectedLessonId(val ?? 'all')}
+            >
+              <SelectTrigger id="quiz-lesson-select" className="h-10 w-full bg-background">
+                <SelectValue>
+                  {stageLessons.length === 0
+                    ? 'Không có bài học con'
+                    : selectedLessonLabel}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  <SelectItem value="all">Tất cả bài trong chặng</SelectItem>
+                  {stageLessons.map((lesson, idx) => (
+                    <SelectItem key={lesson.id} value={lesson.id}>
+                      Bài {idx + 1}: {cleanLessonTitle(lesson.title)}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
           </div>
 
           <div className="flex flex-col gap-1.5">
@@ -166,7 +254,7 @@ export function CourseQuizGenerator({
                   size="sm"
                   variant={count === n ? 'default' : 'outline'}
                   className={cn(
-                    'flex-1 tabular-nums',
+                    'h-10 flex-1 tabular-nums',
                     count !== n && 'bg-background',
                   )}
                   onClick={() => setCount(n)}
@@ -193,7 +281,7 @@ export function CourseQuizGenerator({
                   size="sm"
                   variant={difficulty === d.value ? 'default' : 'outline'}
                   className={cn(
-                    'flex-1',
+                    'h-10 flex-1',
                     difficulty !== d.value && 'bg-background',
                   )}
                   onClick={() => setDifficulty(d.value)}
@@ -204,6 +292,25 @@ export function CourseQuizGenerator({
             </div>
           </div>
         </div>
+
+        <Field
+          orientation="horizontal"
+          className="items-center justify-between gap-4 rounded-xl border border-border bg-background/60 px-4 py-3"
+        >
+          <FieldContent>
+            <FieldLabel htmlFor="quiz-reuse-bank" className="text-sm font-medium text-foreground">
+              Dùng lại câu hỏi liên quan từ ngân hàng
+            </FieldLabel>
+            <FieldDescription className="text-xs">
+              Tự động chọn tối đa ~50% câu hỏi liên quan đã sinh trước đó (ưu tiên câu bạn chưa làm), phần còn lại AI sinh mới để tạo đề nhanh hơn.
+            </FieldDescription>
+          </FieldContent>
+          <Switch
+            id="quiz-reuse-bank"
+            checked={reuseQuestionBank}
+            onCheckedChange={setReuseQuestionBank}
+          />
+        </Field>
 
         <div>
           <Button
@@ -222,26 +329,27 @@ export function CourseQuizGenerator({
         </div>
       </section>
 
-      {/* Past Quiz History linking straight to QuizTakePage review mode */}
+      {/* All User Quizzes (both draft/unsubmitted and completed) */}
       <section
-        aria-label="Lịch sử các bài Quiz đã làm"
+        aria-label="Tất cả bài Quiz của bạn"
         className="flex flex-col gap-3.5 rounded-2xl border border-border bg-card p-5 sm:p-6"
       >
         <div className="flex items-center gap-2">
           <HistoryIcon className="size-4 text-pillar-quiz-fg" aria-hidden="true" />
           <h3 className="text-lg font-semibold text-foreground">
-            Các bài Quiz đã làm ({quizHistory.length})
+            Tất cả bài Quiz của bạn ({quizHistory.length})
           </h3>
         </div>
 
         {quizHistory.length === 0 ? (
           <p className="rounded-xl border border-dashed border-border bg-muted/30 px-4 py-6 text-center text-xs text-muted-foreground">
-            Chưa có bài Quiz nào được lưu cho khóa học này. Bấm “AI tạo đề &amp; Vào
+            Chưa có bài Quiz nào trong khóa học này. Bấm “AI tạo đề &amp; Vào
             làm Quiz” ở trên để bắt đầu.
           </p>
         ) : (
           <ul className="flex flex-col gap-3">
             {quizHistory.map((record) => {
+              const isSubmitted = record.submitted !== false
               const percent =
                 record.totalQuestions > 0
                   ? Math.round((record.score / record.totalQuestions) * 100)
@@ -253,9 +361,14 @@ export function CourseQuizGenerator({
                 >
                   <div className="flex min-w-0 flex-1 flex-col gap-1">
                     <span className="truncate text-sm font-semibold text-foreground">
-                      {record.stageTitle}
+                      {cleanStageTitle(record.stageTitle)}
                     </span>
                     <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground tabular-nums">
+                      {record.lessonTitle ? (
+                        <Badge variant="outline" className="max-w-xs truncate font-normal">
+                          Bài: {cleanLessonTitle(record.lessonTitle)}
+                        </Badge>
+                      ) : null}
                       <Badge variant="secondary">
                         {getDifficultyLabel(record.difficulty)}
                       </Badge>
@@ -264,17 +377,27 @@ export function CourseQuizGenerator({
                   </div>
 
                   <div className="flex shrink-0 items-center gap-2.5">
-                    <Badge className="bg-pillar-roadmap-bg text-pillar-roadmap-fg hover:bg-pillar-roadmap-bg tabular-nums">
-                      {record.score}/{record.totalQuestions} câu ({percent}%)
-                    </Badge>
+                    {isSubmitted ? (
+                      <Badge className="bg-pillar-roadmap-bg text-pillar-roadmap-fg hover:bg-pillar-roadmap-bg tabular-nums">
+                        {record.score}/{record.totalQuestions} câu ({percent}%)
+                      </Badge>
+                    ) : (
+                      <Badge className="bg-pillar-essay-bg text-pillar-essay-fg hover:bg-pillar-essay-bg tabular-nums">
+                        Chưa nộp · {record.totalQuestions} câu
+                      </Badge>
+                    )}
                     <Link
                       to={`/courses/${encodeURIComponent(courseId)}/quiz?attempt=${encodeURIComponent(record.id)}`}
                       className={cn(
-                        buttonVariants({ variant: 'outline', size: 'sm' }),
-                        'auth-pressable bg-card text-xs font-medium',
+                        buttonVariants({
+                          variant: isSubmitted ? 'outline' : 'default',
+                          size: 'sm',
+                        }),
+                        'auth-pressable text-xs font-medium',
+                        isSubmitted && 'bg-card',
                       )}
                     >
-                      Xem lại bài
+                      {isSubmitted ? 'Xem lại bài' : 'Vào làm bài'}
                       <ArrowRightIcon data-icon="inline-end" aria-hidden="true" />
                     </Link>
                   </div>

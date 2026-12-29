@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.json.JsonReadFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.studylens.course.dto.CourseAiDtos.AnalyzeQuizWeaknessRequest;
 import com.studylens.course.dto.CourseAiDtos.AskTutorRequest;
 import com.studylens.course.dto.CourseAiDtos.AskTutorResponse;
 import com.studylens.course.dto.CourseAiDtos.ChatHistoryTurn;
@@ -15,10 +16,12 @@ import com.studylens.course.dto.CourseAiDtos.GenerateRoadmapRequest;
 import com.studylens.course.dto.CourseAiDtos.GenerateRoadmapResponse;
 import com.studylens.course.dto.CourseAiDtos.GeneratedEssayExercise;
 import com.studylens.course.dto.CourseAiDtos.GeneratedQuizQuestion;
+import com.studylens.course.dto.CourseAiDtos.MissedQuizQuestion;
 import com.studylens.course.dto.CourseAiDtos.RoadmapProgressEvent;
 import com.studylens.course.dto.CourseDtos.CourseResponse;
 import com.studylens.course.exception.CourseErrorCode;
 import com.studylens.course.exception.CourseException;
+import com.studylens.course.model.CompletedQuizRecord;
 import com.studylens.course.model.Course;
 import com.studylens.course.model.CourseDocumentMeta;
 import com.studylens.course.model.LessonMastery;
@@ -74,6 +77,7 @@ public class CourseAiService {
     private final ObjectMapper objectMapper;
     private final ObjectMapper lenientObjectMapper;
     private final DocumentChunker documentChunker;
+    private final QuizBankService quizBankService;
 
     @Autowired
     public CourseAiService(
@@ -81,7 +85,8 @@ public class CourseAiService {
             CourseRepository courseRepository,
             OpenAiClient openAiClient,
             ObjectMapper objectMapper,
-            DocumentChunker documentChunker) {
+            DocumentChunker documentChunker,
+            QuizBankService quizBankService) {
         this.courseService = courseService;
         this.courseRepository = courseRepository;
         this.openAiClient = openAiClient;
@@ -91,6 +96,16 @@ public class CourseAiService {
                 .enable(JsonReadFeature.ALLOW_UNESCAPED_CONTROL_CHARS.mappedFeature())
                 .enable(JsonReadFeature.ALLOW_BACKSLASH_ESCAPING_ANY_CHARACTER.mappedFeature());
         this.documentChunker = documentChunker;
+        this.quizBankService = quizBankService;
+    }
+
+    public CourseAiService(
+            CourseService courseService,
+            CourseRepository courseRepository,
+            OpenAiClient openAiClient,
+            ObjectMapper objectMapper,
+            DocumentChunker documentChunker) {
+        this(courseService, courseRepository, openAiClient, objectMapper, documentChunker, null);
     }
 
     public CourseAiService(
@@ -98,7 +113,7 @@ public class CourseAiService {
             CourseRepository courseRepository,
             OpenAiClient openAiClient,
             ObjectMapper objectMapper) {
-        this(courseService, courseRepository, openAiClient, objectMapper, new DocumentChunker());
+        this(courseService, courseRepository, openAiClient, objectMapper, new DocumentChunker(), null);
     }
 
     public GenerateRoadmapResponse generateRoadmap(
@@ -234,42 +249,356 @@ public class CourseAiService {
             String courseId,
             GenerateQuizRequest request) {
         Course course = courseService.findOwnedCourse(userId, courseId);
-        String query = request.stageTitle() + " " + stageSummaryFor(course, request.stageId());
-        String materialContext = buildFocusedMaterialContext(course, query, QUIZ_ESSAY_CONTEXT_CHARS);
+        StageLesson targetLesson = findStageLesson(course, request.stageId(), request.lessonId());
+        String effectiveLessonTitle = (request.lessonTitle() != null && !request.lessonTitle().isBlank())
+                ? request.lessonTitle().trim()
+                : (targetLesson != null ? targetLesson.getTitle() : null);
+        String lessonContext = buildLessonQuizContext(targetLesson);
 
-        String systemPrompt = """
-                Bạn là chuyên gia ra đề trắc nghiệm đại học của StudyLens.
-                Sinh đúng số lượng câu hỏi trắc nghiệm 4 lựa chọn (options có đúng 4 phần tử), chỉ 1 đáp án đúng (correctIndex từ 0 đến 3) kèm giải thích súc tích bằng tiếng Việt.
-                """;
-        String userPrompt = String.format(
-                "Môn học: %s%nChặng cần kiểm tra: %s%nĐộ khó: %s%nSố câu hỏi: %d%n%nNgữ cảnh tài liệu:%n%s",
-                course.getName(),
-                request.stageTitle(),
-                request.difficulty(),
-                request.count(),
-                materialContext);
+        boolean reuseBank = request.reuseQuestionBank() == null || request.reuseQuestionBank();
+        List<GeneratedQuizQuestion> reusedQuestions = List.of();
+        if (reuseBank && quizBankService != null && request.count() >= 2) {
+            int maxReuse = request.count() / 2;
+            reusedQuestions = quizBankService.findRelevantQuestions(
+                    userId,
+                    course,
+                    request.stageTitle(),
+                    effectiveLessonTitle,
+                    lessonContext,
+                    request.difficulty(),
+                    maxReuse);
+        }
 
-        String rawJson = openAiClient.generateStructuredJson(
-                systemPrompt,
-                userPrompt,
-                "QuizQuestionSet",
-                quizSchema());
+        int aiCount = Math.max(0, request.count() - reusedQuestions.size());
+        List<GeneratedQuizQuestion> generatedByAi = new ArrayList<>();
 
-        JsonNode questionsNode = parseJson(rawJson).path("questions");
-        List<GeneratedQuizQuestion> result = new ArrayList<>();
-        if (questionsNode.isArray()) {
-            for (JsonNode q : questionsNode) {
-                List<String> options = readStringList(q.path("options"));
-                int correctIdx = Math.max(0, Math.min(q.path("correctIndex").asInt(0), Math.max(0, options.size() - 1)));
-                result.add(new GeneratedQuizQuestion(
-                        CourseService.newId("q"),
-                        q.path("prompt").asText(""),
-                        options,
-                        correctIdx,
-                        q.path("explanation").asText("")));
+        if (aiCount > 0) {
+            String query = request.stageTitle() + " "
+                    + (effectiveLessonTitle != null ? effectiveLessonTitle + " " : "")
+                    + stageSummaryFor(course, request.stageId());
+            String materialContext = buildFocusedMaterialContext(course, query, QUIZ_ESSAY_CONTEXT_CHARS);
+            String fullContext = lessonContext.isBlank()
+                    ? materialContext
+                    : "Nội dung bài học trọng tâm:\n" + lessonContext + "\n\n" + materialContext;
+
+            StringBuilder avoidBlock = new StringBuilder();
+            if (!reusedQuestions.isEmpty()) {
+                avoidBlock.append("\n\nKHÔNG được lặp lại hoặc viết na ná các câu hỏi đã có sau:\n");
+                for (GeneratedQuizQuestion existing : reusedQuestions) {
+                    avoidBlock.append("- ").append(existing.prompt()).append('\n');
+                }
+            }
+
+            String systemPrompt = """
+                    Bạn là chuyên gia ra đề trắc nghiệm đại học của StudyLens.
+                    Sinh đúng số lượng câu hỏi trắc nghiệm 4 lựa chọn (options có đúng 4 phần tử), chỉ 1 đáp án đúng (correctIndex từ 0 đến 3) kèm giải thích súc tích bằng tiếng Việt.
+                    """;
+            String scopeLine = effectiveLessonTitle != null
+                    ? String.format("Chặng: %s%nBài học cụ thể: %s", request.stageTitle(), effectiveLessonTitle)
+                    : String.format("Chặng cần kiểm tra: %s", request.stageTitle());
+            String userPrompt = String.format(
+                    "Môn học: %s%n%s%nĐộ khó: %s%nSố câu hỏi: %d%s%n%nNgữ cảnh tài liệu:%n%s",
+                    course.getName(),
+                    scopeLine,
+                    request.difficulty(),
+                    aiCount,
+                    avoidBlock,
+                    fullContext);
+
+            String rawJson = openAiClient.generateStructuredJson(
+                    systemPrompt,
+                    userPrompt,
+                    "QuizQuestionSet",
+                    quizSchema());
+
+            JsonNode questionsNode = parseJson(rawJson).path("questions");
+            if (questionsNode.isArray()) {
+                for (JsonNode q : questionsNode) {
+                    List<String> options = readStringList(q.path("options"));
+                    int correctIdx = Math.max(0, Math.min(q.path("correctIndex").asInt(0), Math.max(0, options.size() - 1)));
+                    generatedByAi.add(new GeneratedQuizQuestion(
+                            CourseService.newId("q"),
+                            q.path("prompt").asText(""),
+                            options,
+                            correctIdx,
+                            q.path("explanation").asText("")));
+                }
+            }
+
+            if (quizBankService != null && !generatedByAi.isEmpty()) {
+                quizBankService.saveGeneratedQuestions(
+                        userId, course, request.stageTitle(), effectiveLessonTitle, request.difficulty(), generatedByAi);
             }
         }
+
+        List<GeneratedQuizQuestion> combined = new ArrayList<>(request.count());
+        Set<String> seenPrompts = new LinkedHashSet<>();
+        for (GeneratedQuizQuestion q : reusedQuestions) {
+            if (seenPrompts.add(QuizBankService.normalizePrompt(q.prompt()))) {
+                combined.add(q);
+            }
+        }
+        for (GeneratedQuizQuestion q : generatedByAi) {
+            if (combined.size() >= request.count()) break;
+            if (seenPrompts.add(QuizBankService.normalizePrompt(q.prompt()))) {
+                combined.add(q);
+            }
+        }
+
+        if (quizBankService != null && !combined.isEmpty()) {
+            String draftAttemptId = quizBankService.createDraftAttempt(
+                    userId,
+                    course,
+                    request.stageId(),
+                    request.stageTitle(),
+                    request.lessonId(),
+                    effectiveLessonTitle,
+                    request.difficulty(),
+                    combined);
+            if (draftAttemptId != null && !draftAttemptId.isBlank()) {
+                return combined.stream()
+                        .map(q -> new GeneratedQuizQuestion(
+                                q.id(),
+                                q.prompt(),
+                                q.options(),
+                                q.correctIndex(),
+                                q.explanation(),
+                                draftAttemptId))
+                        .toList();
+            }
+        }
+        return combined;
+    }
+
+    public CompletedQuizRecord.QuizWeaknessAnalysis analyzeQuizWeaknesses(
+            String userId,
+            String courseId,
+            AnalyzeQuizWeaknessRequest request) {
+        Course course = courseService.findOwnedCourse(userId, courseId);
+        if (request == null || request.missedQuestions() == null || request.missedQuestions().isEmpty()) {
+            throw new CourseException(
+                    CourseErrorCode.INVALID_INPUT,
+                    HttpStatus.BAD_REQUEST,
+                    "Cần ít nhất 1 câu làm sai để AI phân tích điểm yếu kiến thức.");
+        }
+
+        Set<Integer> validQuestionNumbers = request.missedQuestions().stream()
+                .map(MissedQuizQuestion::questionNumber)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+
+        String systemPrompt = """
+                Bạn là gia sư đại học của StudyLens chuyên chẩn đoán lỗ hổng kiến thức từ các câu trắc nghiệm làm sai.
+                Trả về JSON tiếng Việt đúng schema:
+                - summary: 1-2 câu tóm tắt ngắn gọn bức tranh tổng thể các điểm còn yếu của học viên.
+                - weakAreas: gom các câu sai có liên quan thành 1 đến 4 mảng kiến thức yếu (không lặp máy móc từng câu nếu chung 1 mảng). Mỗi mảng gồm:
+                  + topic: tên khái niệm / mảng kiến thức còn yếu.
+                  + whyMistaken: chỉ rõ lý do học viên dễ nhầm dựa trên đáp án sai họ đã chọn (hoặc việc bỏ trống).
+                  + studyAction: hướng dẫn ôn tập cụ thể, súc tích (có thể dùng công thức LaTeX $...$ nếu là môn Toán/Kỹ thuật).
+                  + questionNumbers: danh sách số thứ tự câu sai thuộc mảng kiến thức này (chỉ lấy từ các số câu được cung cấp).
+                  + suggestedStageId, suggestedLessonId, suggestedLessonTitle: chọn ĐÚNG mã chặng & bài học phù hợp nhất trong mục lục khóa học bên dưới; nếu không có bài nào phù hợp hãy để chuỗi rỗng "".
+                """;
+
+        String userPrompt = buildWeaknessAnalysisPrompt(course, request);
+
+        CourseException lastError = null;
+        JsonNode root = null;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                String rawJson = openAiClient.generateStructuredJson(
+                        systemPrompt,
+                        userPrompt,
+                        "QuizWeaknessAnalysis",
+                        quizWeaknessSchema());
+                root = parseJson(rawJson);
+                if (root != null && root.path("weakAreas").isArray() && !root.path("weakAreas").isEmpty()) {
+                    break;
+                }
+                lastError = new CourseException(
+                        CourseErrorCode.AI_UPSTREAM_ERROR,
+                        HttpStatus.BAD_GATEWAY,
+                        "AI chưa trả về phân tích điểm yếu hợp lệ. Vui lòng thử lại.");
+            } catch (CourseException ex) {
+                if (ex.getCode() != CourseErrorCode.AI_UPSTREAM_ERROR) {
+                    throw ex;
+                }
+                lastError = ex;
+            }
+        }
+        if (root == null || !root.path("weakAreas").isArray() || root.path("weakAreas").isEmpty()) {
+            throw lastError != null
+                    ? lastError
+                    : new CourseException(
+                            CourseErrorCode.AI_UPSTREAM_ERROR,
+                            HttpStatus.BAD_GATEWAY,
+                            "AI chưa trả về phân tích điểm yếu hợp lệ. Vui lòng thử lại.");
+        }
+
+        String summary = root.path("summary").asText("").trim();
+        if (summary.isEmpty()) {
+            summary = "Bạn cần củng cố thêm các mảng kiến thức liên quan đến những câu làm sai dưới đây.";
+        }
+
+        List<CompletedQuizRecord.WeakKnowledgeArea> weakAreas = sanitizeWeakAreas(
+                course, root.path("weakAreas"), validQuestionNumbers);
+        CompletedQuizRecord.QuizWeaknessAnalysis analysis = new CompletedQuizRecord.QuizWeaknessAnalysis(
+                summary, weakAreas, Instant.now());
+
+        if (quizBankService != null && request.attemptId() != null && !request.attemptId().isBlank()) {
+            quizBankService.saveWeaknessAnalysis(userId, courseId, request.attemptId(), analysis);
+        }
+        return analysis;
+    }
+
+    private static String buildWeaknessAnalysisPrompt(Course course, AnalyzeQuizWeaknessRequest request) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("Môn học: ").append(course.getName()).append('\n');
+        sb.append("Chặng vừa kiểm tra: ").append(request.stageTitle()).append('\n');
+        if (request.lessonTitle() != null && !request.lessonTitle().isBlank()) {
+            sb.append("Bài học vừa kiểm tra: ").append(request.lessonTitle().trim()).append('\n');
+        }
+
+        sb.append("\nMục lục chặng & bài học hiện có trong khóa học (chỉ được chọn ID từ danh sách này):\n");
+        boolean hasRoadmap = false;
+        if (course.getStages() != null) {
+            for (StudyStage stage : course.getStages()) {
+                if (stage.getDeletedAt() != null) continue;
+                hasRoadmap = true;
+                sb.append("- Stage [id=").append(stage.getId()).append("]: ").append(stage.getTitle()).append('\n');
+                if (stage.getLessons() != null) {
+                    for (StageLesson lesson : stage.getLessons()) {
+                        sb.append("  * Lesson [id=").append(lesson.getId()).append("]: ")
+                                .append(lesson.getTitle()).append('\n');
+                    }
+                }
+            }
+        }
+        if (!hasRoadmap) {
+            sb.append("(Chưa có lộ trình bài học — để trống suggestedStageId, suggestedLessonId, suggestedLessonTitle)\n");
+        }
+
+        sb.append("\nDanh sách các câu học viên làm sai hoặc bỏ trống:\n");
+        for (MissedQuizQuestion q : request.missedQuestions()) {
+            List<String> opts = q.options() != null ? q.options() : List.of();
+            String selectedText = (q.selectedIndex() >= 0 && q.selectedIndex() < opts.size())
+                    ? opts.get(q.selectedIndex())
+                    : "Chưa chọn đáp án";
+            String correctText = (q.correctIndex() >= 0 && q.correctIndex() < opts.size())
+                    ? opts.get(q.correctIndex())
+                    : "";
+            sb.append("- Câu ").append(q.questionNumber()).append(": ").append(q.prompt()).append('\n');
+            sb.append("  Đáp án học viên chọn: ").append(selectedText).append('\n');
+            sb.append("  Đáp án đúng: ").append(correctText).append('\n');
+            if (q.explanation() != null && !q.explanation().isBlank()) {
+                sb.append("  Giải thích: ").append(q.explanation()).append('\n');
+            }
+        }
+        return sb.toString();
+    }
+
+    private static List<CompletedQuizRecord.WeakKnowledgeArea> sanitizeWeakAreas(
+            Course course,
+            JsonNode areasNode,
+            Set<Integer> validQuestionNumbers) {
+        Map<String, StudyStage> activeStages = new LinkedHashMap<>();
+        Map<String, String> lessonToStageId = new LinkedHashMap<>();
+        Map<String, String> lessonTitles = new LinkedHashMap<>();
+        if (course.getStages() != null) {
+            for (StudyStage stage : course.getStages()) {
+                if (stage.getDeletedAt() != null || stage.getId() == null) continue;
+                activeStages.put(stage.getId(), stage);
+                if (stage.getLessons() != null) {
+                    for (StageLesson lesson : stage.getLessons()) {
+                        if (lesson.getId() != null) {
+                            lessonToStageId.put(lesson.getId(), stage.getId());
+                            lessonTitles.put(lesson.getId(), lesson.getTitle());
+                        }
+                    }
+                }
+            }
+        }
+
+        List<CompletedQuizRecord.WeakKnowledgeArea> result = new ArrayList<>();
+        for (JsonNode node : areasNode) {
+            String topic = node.path("topic").asText("").trim();
+            if (topic.isEmpty()) continue;
+
+            List<Integer> qNums = new ArrayList<>();
+            Set<Integer> dedup = new LinkedHashSet<>();
+            JsonNode numsNode = node.path("questionNumbers");
+            if (numsNode.isArray()) {
+                for (JsonNode n : numsNode) {
+                    int val = n.asInt(-1);
+                    if (validQuestionNumbers.contains(val) && dedup.add(val)) {
+                        qNums.add(val);
+                    }
+                }
+            }
+
+            String rawStageId = node.path("suggestedStageId").asText("").trim();
+            String rawLessonId = node.path("suggestedLessonId").asText("").trim();
+            String resolvedStageId = null;
+            String resolvedLessonId = null;
+            String resolvedLessonTitle = null;
+
+            if (!rawLessonId.isEmpty() && lessonToStageId.containsKey(rawLessonId)) {
+                resolvedLessonId = rawLessonId;
+                resolvedStageId = lessonToStageId.get(rawLessonId);
+                resolvedLessonTitle = lessonTitles.get(rawLessonId);
+            } else if (!rawStageId.isEmpty() && activeStages.containsKey(rawStageId)) {
+                resolvedStageId = rawStageId;
+                resolvedLessonTitle = activeStages.get(rawStageId).getTitle();
+            }
+
+            result.add(new CompletedQuizRecord.WeakKnowledgeArea(
+                    topic,
+                    node.path("whyMistaken").asText("").trim(),
+                    node.path("studyAction").asText("").trim(),
+                    qNums,
+                    resolvedStageId,
+                    resolvedLessonId,
+                    resolvedLessonTitle));
+        }
         return result;
+    }
+
+    private static StageLesson findStageLesson(Course course, String stageId, String lessonId) {
+        if (lessonId == null || lessonId.isBlank() || course.getStages() == null) return null;
+        for (StudyStage stage : course.getStages()) {
+            if (stage.getDeletedAt() != null) continue;
+            if (stageId != null && !stageId.isBlank() && !stageId.equals(stage.getId())) continue;
+            if (stage.getLessons() == null) continue;
+            for (StageLesson lesson : stage.getLessons()) {
+                if (lessonId.equals(lesson.getId())) {
+                    return lesson;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String buildLessonQuizContext(StageLesson lesson) {
+        if (lesson == null) return "";
+        StringBuilder sb = new StringBuilder("Bài học: ").append(lesson.getTitle()).append('\n');
+        if (lesson.getSections() != null) {
+            for (StageLesson.LessonSection sec : lesson.getSections()) {
+                if (sec.heading() != null && !sec.heading().isBlank()) {
+                    sb.append("## ").append(sec.heading()).append('\n');
+                }
+                if (sec.paragraphs() != null) {
+                    for (String p : sec.paragraphs()) {
+                        sb.append(p).append('\n');
+                        if (sb.length() > 6_000) break;
+                    }
+                }
+                if (sb.length() > 6_000) break;
+            }
+        }
+        if (lesson.getConcepts() != null && sb.length() <= 6_000) {
+            for (StageLesson.LessonConcept c : lesson.getConcepts()) {
+                sb.append("- ").append(c.term()).append(": ").append(c.formulaOrRule()).append('\n');
+            }
+        }
+        return sb.toString();
     }
 
     public List<GeneratedEssayExercise> generateEssaySet(
@@ -937,6 +1266,20 @@ public class CourseAiService {
                 "correctIndex", intType(),
                 "explanation", strType()));
         return strictObject(Map.of("questions", arrayOf(questionSchema)));
+    }
+
+    private static Map<String, Object> quizWeaknessSchema() {
+        Map<String, Object> areaSchema = strictObject(Map.of(
+                "topic", strType(),
+                "whyMistaken", strType(),
+                "studyAction", strType(),
+                "questionNumbers", arrayOf(intType()),
+                "suggestedStageId", strType(),
+                "suggestedLessonId", strType(),
+                "suggestedLessonTitle", strType()));
+        return strictObject(Map.of(
+                "summary", strType(),
+                "weakAreas", arrayOf(areaSchema)));
     }
 
     private static Map<String, Object> essaySetSchema() {

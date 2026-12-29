@@ -46,7 +46,7 @@ export function SubjectCard({ subject, onDelete }: SubjectCardProps) {
 
   const examBadgeLabel =
     daysUntil === null
-      ? 'Chưa đặt ngày thi'
+      ? null
       : daysUntil < 0
         ? `Đã qua (${formattedExam})`
         : daysUntil === 0
@@ -109,10 +109,12 @@ export function SubjectCard({ subject, onDelete }: SubjectCardProps) {
           ) : null}
 
           <div className="flex flex-wrap items-center gap-2">
-            <Badge className={cn('tabular-nums', examBadgeClass)}>
-              <CalendarIcon className="mr-1 size-3" aria-hidden="true" />
-              {examBadgeLabel}
-            </Badge>
+            {examBadgeLabel ? (
+              <Badge className={cn('tabular-nums', examBadgeClass)}>
+                <CalendarIcon className="mr-1 size-3" aria-hidden="true" />
+                {examBadgeLabel}
+              </Badge>
+            ) : null}
             <span className="text-xs text-muted-foreground tabular-nums">
               {subject.quizSessions} Quiz, {subject.essaySessions} Tự luận
             </span>

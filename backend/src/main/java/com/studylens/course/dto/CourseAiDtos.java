@@ -1,5 +1,6 @@
 package com.studylens.course.dto;
 
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
@@ -29,17 +30,52 @@ public final class CourseAiDtos {
     public record GenerateQuizRequest(
             String stageId,
             @NotBlank(message = "Tên chặng không được để trống.") String stageTitle,
+            String lessonId,
+            String lessonTitle,
             @Min(value = 3, message = "Số câu hỏi tối thiểu là 3.")
             @Max(value = 15, message = "Số câu hỏi tối đa là 15.")
             int count,
-            @NotBlank(message = "Độ khó không được để trống.") String difficulty) {}
+            @NotBlank(message = "Độ khó không được để trống.") String difficulty,
+            Boolean reuseQuestionBank) {
+
+        public GenerateQuizRequest(String stageId, String stageTitle, int count, String difficulty) {
+            this(stageId, stageTitle, null, null, count, difficulty, true);
+        }
+    }
 
     public record GeneratedQuizQuestion(
             String id,
             String prompt,
             List<String> options,
             int correctIndex,
-            String explanation) {}
+            String explanation,
+            String attemptId) {
+
+        public GeneratedQuizQuestion(
+                String id,
+                String prompt,
+                List<String> options,
+                int correctIndex,
+                String explanation) {
+            this(id, prompt, options, correctIndex, explanation, null);
+        }
+    }
+
+    public record MissedQuizQuestion(
+            @Min(1) int questionNumber,
+            @NotBlank @Size(max = 2000) String prompt,
+            @NotEmpty List<String> options,
+            int selectedIndex,
+            @Min(0) int correctIndex,
+            @Size(max = 2000) String explanation) {}
+
+    public record AnalyzeQuizWeaknessRequest(
+            String attemptId,
+            @NotBlank(message = "Tên chặng không được để trống.") String stageTitle,
+            String lessonTitle,
+            @NotEmpty(message = "Cần ít nhất 1 câu làm sai để phân tích.")
+            @Size(max = 20)
+            List<@Valid MissedQuizQuestion> missedQuestions) {}
 
     public record GenerateEssaySetRequest(
             String stageId,

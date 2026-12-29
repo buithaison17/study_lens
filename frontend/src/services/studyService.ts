@@ -76,14 +76,35 @@ export interface QuizAttemptQuestion {
   explanation: string
 }
 
+export interface WeakKnowledgeArea {
+  topic: string
+  whyMistaken: string
+  studyAction: string
+  questionNumbers: number[]
+  suggestedStageId?: string | null
+  suggestedLessonId?: string | null
+  suggestedLessonTitle?: string | null
+}
+
+export interface QuizWeaknessAnalysis {
+  summary: string
+  weakAreas: WeakKnowledgeArea[]
+  analyzedAt: string
+}
+
 export interface CompletedQuizRecord {
   id: string
   stageTitle: string
+  stageId?: string
+  lessonId?: string
+  lessonTitle?: string
   difficulty: 'basic' | 'medium' | 'advanced'
   score: number
   totalQuestions: number
   completedAt: string
+  submitted?: boolean
   questions: QuizAttemptQuestion[]
+  weaknessAnalysis?: QuizWeaknessAnalysis | null
 }
 
 export interface CompletedEssayItem {
@@ -456,7 +477,11 @@ export const studyService = {
   async saveQuizAttempt(
     courseId: string,
     input: {
+      attemptId?: string
+      stageId?: string
       stageTitle: string
+      lessonId?: string
+      lessonTitle?: string
       difficulty: 'basic' | 'medium' | 'advanced'
       score: number
       totalQuestions: number

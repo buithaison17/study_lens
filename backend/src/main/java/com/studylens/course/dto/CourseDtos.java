@@ -54,11 +54,37 @@ public final class CourseDtos {
             LessonMastery mastery) {}
 
     public record RecordQuizAttemptRequest(
+            String attemptId,
+            String stageId,
             @NotBlank(message = "Tên chặng không được để trống.") String stageTitle,
+            String lessonId,
+            String lessonTitle,
             @NotBlank String difficulty,
             @Min(0) int score,
             @Min(1) @Max(100) int totalQuestions,
-            @NotEmpty @Valid List<CompletedQuizRecord.QuizAttemptQuestion> questions) {}
+            @NotEmpty @Valid List<CompletedQuizRecord.QuizAttemptQuestion> questions) {
+
+        public RecordQuizAttemptRequest(
+                String stageTitle,
+                String difficulty,
+                int score,
+                int totalQuestions,
+                List<CompletedQuizRecord.QuizAttemptQuestion> questions) {
+            this(null, null, stageTitle, null, null, difficulty, score, totalQuestions, questions);
+        }
+
+        public RecordQuizAttemptRequest(
+                String stageId,
+                String stageTitle,
+                String lessonId,
+                String lessonTitle,
+                String difficulty,
+                int score,
+                int totalQuestions,
+                List<CompletedQuizRecord.QuizAttemptQuestion> questions) {
+            this(null, stageId, stageTitle, lessonId, lessonTitle, difficulty, score, totalQuestions, questions);
+        }
+    }
 
     public record RecordEssayAttemptRequest(
             @NotBlank(message = "Tên chặng không được để trống.") String stageTitle,
@@ -111,6 +137,10 @@ public final class CourseDtos {
             Instant createdAt) {
 
         public static CourseResponse from(Course course) {
+            return from(course, course.getQuizHistory() != null ? course.getQuizHistory() : List.of());
+        }
+
+        public static CourseResponse from(Course course, List<CompletedQuizRecord> quizHistory) {
             List<CourseDocumentResponse> docs = course.getDocuments() == null
                     ? List.of()
                     : course.getDocuments().stream()
@@ -122,6 +152,8 @@ public final class CourseDtos {
                     : course.getStages().stream()
                             .filter(s -> s.getDeletedAt() == null)
                             .toList();
+            List<CompletedQuizRecord> resolvedHistory = quizHistory != null ? quizHistory : List.of();
+            int resolvedSessions = Math.max(course.getQuizSessions(), resolvedHistory.size());
             return new CourseResponse(
                     course.getId(),
                     course.getName(),
@@ -135,9 +167,9 @@ public final class CourseDtos {
                     course.getSyllabusText(),
                     activeStages,
                     docs,
-                    course.getQuizSessions(),
+                    resolvedSessions,
                     course.getEssaySessions(),
-                    course.getQuizHistory() != null ? course.getQuizHistory() : List.of(),
+                    resolvedHistory,
                     course.getEssayHistory() != null ? course.getEssayHistory() : List.of(),
                     course.getCreatedAt());
         }

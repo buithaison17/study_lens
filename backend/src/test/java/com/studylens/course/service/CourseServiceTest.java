@@ -19,11 +19,14 @@ import com.studylens.course.exception.CourseException;
 import com.studylens.course.model.CompletedQuizRecord;
 import com.studylens.course.model.Course;
 import com.studylens.course.model.LessonMastery;
+import com.studylens.course.model.QuizAttempt;
 import com.studylens.course.model.StageLesson;
 import com.studylens.course.model.StudyActivityLog;
 import com.studylens.course.model.StudyStage;
 import com.studylens.course.repository.CourseRepository;
+import com.studylens.course.repository.QuizAttemptRepository;
 import com.studylens.course.repository.StudyActivityRepository;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -49,11 +52,15 @@ class CourseServiceTest {
     @Mock
     private CategoryService categoryService;
 
+    @Mock
+    private QuizAttemptRepository quizAttemptRepository;
+
     private CourseService courseService;
 
     @BeforeEach
     void setUp() {
-        courseService = new CourseService(courseRepository, activityRepository, documentService, categoryService);
+        courseService = new CourseService(
+                courseRepository, activityRepository, documentService, categoryService, quizAttemptRepository);
     }
 
     @Test
@@ -175,6 +182,92 @@ class CourseServiceTest {
     }
 
     @Test
+    void recordQuizAttemptUpdatesExistingDraftAttemptInsteadOfDuplicating() {
+        Course course = new Course("u-1", "Giải tích 1", null, null, List.of());
+        course.setId("c-1");
+        QuizAttempt existingDraft = new QuizAttempt(
+                "u-1", "c-1", "stg-1", "Giới hạn", "les-1", "Giới hạn dãy số", "medium",
+                0, 1, Instant.now(),
+                List.of(new CompletedQuizRecord.QuizAttemptQuestion(
+                        "lim?", List.of("0", "1", "2", "3"), 1, -1, "ok")));
+        existingDraft.setId("draft-1");
+        existingDraft.setSubmitted(false);
+
+        when(courseRepository.findByIdAndUserIdAndDeletedAtIsNull("c-1", "u-1")).thenReturn(Optional.of(course));
+        when(quizAttemptRepository.findByIdAndUserIdAndCourseIdAndDeletedAtIsNull("draft-1", "u-1", "c-1"))
+                .thenReturn(Optional.of(existingDraft));
+        when(quizAttemptRepository.save(existingDraft)).thenReturn(existingDraft);
+        when(quizAttemptRepository.findAllByUserIdAndCourseIdAndDeletedAtIsNullOrderByCompletedAtDesc("u-1", "c-1"))
+                .thenReturn(List.of(existingDraft));
+        when(courseRepository.save(any(Course.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(activityRepository.findByUserIdAndDeletedAtIsNull("u-1")).thenReturn(Optional.empty());
+
+        CourseResponse updated = courseService.recordQuizAttempt(
+                "u-1",
+                "c-1",
+                new RecordQuizAttemptRequest(
+                        "draft-1",
+                        "stg-1",
+                        "Giới hạn",
+                        "les-1",
+                        "Giới hạn dãy số",
+                        "medium",
+                        1,
+                        1,
+                        List.of(new CompletedQuizRecord.QuizAttemptQuestion(
+                                "lim?", List.of("0", "1", "2", "3"), 1, 1, "ok"))));
+
+        assertThat(existingDraft.isSubmitted()).isTrue();
+        assertThat(existingDraft.getScore()).isEqualTo(1);
+        assertThat(updated.quizHistory()).hasSize(1);
+        assertThat(updated.quizHistory().get(0).id()).isEqualTo("draft-1");
+        assertThat(updated.quizHistory().get(0).submitted()).isTrue();
+        assertThat(updated.quizHistory().get(0).score()).isEqualTo(1);
+    }
+
+    @Test
+    void recordQuizAttemptPersistsPrivateAttemptForUserAndLesson() {
+        Course course = new Course("u-1", "Giải tích 1", null, null, List.of());
+        course.setId("c-1");
+        when(courseRepository.findByIdAndUserIdAndDeletedAtIsNull("c-1", "u-1")).thenReturn(Optional.of(course));
+        when(quizAttemptRepository.save(any(QuizAttempt.class))).thenAnswer(inv -> {
+            QuizAttempt attempt = inv.getArgument(0);
+            if (attempt.getId() == null) attempt.setId("att-1");
+            return attempt;
+        });
+        QuizAttempt savedAttempt = new QuizAttempt(
+                "u-1", "c-1", "stg-1", "Giới hạn", "les-1", "Giới hạn dãy số", "medium",
+                4, 5, Instant.now(),
+                List.of(new CompletedQuizRecord.QuizAttemptQuestion(
+                        "lim?", List.of("0", "1", "2", "3"), 1, 1, "ok")));
+        savedAttempt.setId("att-1");
+        when(quizAttemptRepository.findAllByUserIdAndCourseIdAndDeletedAtIsNullOrderByCompletedAtDesc("u-1", "c-1"))
+                .thenReturn(List.of(savedAttempt));
+        when(courseRepository.save(any(Course.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(activityRepository.findByUserIdAndDeletedAtIsNull("u-1")).thenReturn(Optional.empty());
+
+        CourseResponse updated = courseService.recordQuizAttempt(
+                "u-1",
+                "c-1",
+                new RecordQuizAttemptRequest(
+                        "stg-1",
+                        "Giới hạn",
+                        "les-1",
+                        "Giới hạn dãy số",
+                        "medium",
+                        4,
+                        5,
+                        List.of(new CompletedQuizRecord.QuizAttemptQuestion(
+                                "lim?", List.of("0", "1", "2", "3"), 1, 1, "ok"))));
+
+        verify(quizAttemptRepository).save(any(QuizAttempt.class));
+        assertThat(updated.quizSessions()).isEqualTo(1);
+        assertThat(updated.quizHistory()).hasSize(1);
+        assertThat(updated.quizHistory().get(0).lessonId()).isEqualTo("les-1");
+        assertThat(updated.quizHistory().get(0).lessonTitle()).isEqualTo("Giới hạn dãy số");
+    }
+
+    @Test
     void recordQuizAttemptIncrementsSessionCountAndPrependsHistory() {
         Course course = new Course("u-1", "Giải tích 1", null, null, List.of());
         course.setId("c-1");
@@ -196,6 +289,43 @@ class CourseServiceTest {
         assertThat(updated.quizSessions()).isEqualTo(1);
         assertThat(updated.quizHistory()).hasSize(1);
         assertThat(updated.quizHistory().get(0).score()).isEqualTo(4);
+    }
+
+    @Test
+    void getCourseHydratesSavedQuizWeaknessAnalysisOnCompletedQuizRecord() {
+        Course course = new Course("u-1", "Toán rời rạc", null, null, List.of());
+        course.setId("c-1");
+        QuizAttempt attempt = new QuizAttempt(
+                "u-1", "c-1", "stg-1", "Đại số Boole", "les-1", "Các định luật Boole", "medium",
+                2, 5, Instant.now(),
+                List.of(new CompletedQuizRecord.QuizAttemptQuestion(
+                        "a v (a ^ b) = ?", List.of("a", "b", "0", "1"), 0, 1, "Luật hấp thụ")));
+        attempt.setId("att-1");
+        attempt.setWeaknessAnalysis(new CompletedQuizRecord.QuizWeaknessAnalysis(
+                "Cần củng cố định luật hấp thụ trong đại số Boole.",
+                List.of(new CompletedQuizRecord.WeakKnowledgeArea(
+                        "Định luật hấp thụ",
+                        "Bạn chọn nhầm b thay vì a.",
+                        "Ôn lại bảng 10 định luật Boole.",
+                        List.of(1),
+                        "stg-1",
+                        "les-1",
+                        "Các định luật Boole")),
+                Instant.now()));
+
+        when(courseRepository.findByIdAndUserIdAndDeletedAtIsNull("c-1", "u-1")).thenReturn(Optional.of(course));
+        when(quizAttemptRepository.findAllByUserIdAndCourseIdAndDeletedAtIsNullOrderByCompletedAtDesc("u-1", "c-1"))
+                .thenReturn(List.of(attempt));
+
+        CourseResponse res = courseService.getCourse("u-1", "c-1");
+
+        assertThat(res.quizHistory()).hasSize(1);
+        assertThat(res.quizHistory().get(0).weaknessAnalysis()).isNotNull();
+        assertThat(res.quizHistory().get(0).weaknessAnalysis().summary())
+                .contains("định luật hấp thụ");
+        assertThat(res.quizHistory().get(0).weaknessAnalysis().weakAreas()).hasSize(1);
+        assertThat(res.quizHistory().get(0).weaknessAnalysis().weakAreas().get(0).suggestedLessonId())
+                .isEqualTo("les-1");
     }
 
     @Test

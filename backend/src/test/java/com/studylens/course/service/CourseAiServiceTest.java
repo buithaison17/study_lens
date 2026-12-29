@@ -14,6 +14,7 @@ import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.studylens.common.config.AppProperties;
+import com.studylens.course.dto.CourseAiDtos.AnalyzeQuizWeaknessRequest;
 import com.studylens.course.dto.CourseAiDtos.AskTutorRequest;
 import com.studylens.course.dto.CourseAiDtos.AskTutorResponse;
 import com.studylens.course.dto.CourseAiDtos.EvaluateEssayRequest;
@@ -24,11 +25,14 @@ import com.studylens.course.dto.CourseAiDtos.GenerateRoadmapRequest;
 import com.studylens.course.dto.CourseAiDtos.GenerateRoadmapResponse;
 import com.studylens.course.dto.CourseAiDtos.GeneratedEssayExercise;
 import com.studylens.course.dto.CourseAiDtos.GeneratedQuizQuestion;
+import com.studylens.course.dto.CourseAiDtos.MissedQuizQuestion;
 import com.studylens.course.dto.CourseAiDtos.RoadmapProgressEvent;
 import com.studylens.course.exception.CourseErrorCode;
 import com.studylens.course.exception.CourseException;
+import com.studylens.course.model.CompletedQuizRecord;
 import com.studylens.course.model.Course;
 import com.studylens.course.model.CourseDocumentMeta;
+import com.studylens.course.model.LessonMastery;
 import com.studylens.course.model.StageLesson;
 import com.studylens.course.model.StudyStage;
 import com.studylens.course.repository.CourseRepository;
@@ -388,6 +392,88 @@ class CourseAiServiceTest {
     }
 
     @Test
+    void generateQuizReusesUpToHalfFromBankAsksAiForRemainderAndSavesNewQuestions() {
+        QuizBankService bankService = org.mockito.Mockito.mock(QuizBankService.class);
+        CourseAiService serviceWithBank = new CourseAiService(
+                courseService, courseRepository, openAiClient, new ObjectMapper(), new DocumentChunker(), bankService);
+
+        StageLesson lesson = new StageLesson(
+                "les-1", "Độ co giãn cầu theo giá", 25, LessonMastery.UNRATED,
+                List.of(new StageLesson.LessonSection("s1", "Công thức Ed", List.of("Ed = %dQ / %dP"), List.of(), List.of(), List.of(), List.of())),
+                List.of(), List.of());
+        StudyStage stage = new StudyStage("stg-1", "Cung và Cầu", false, "Phân tích cung cầu", 45, List.of(), List.of(lesson));
+        sampleCourse.setStages(List.of(stage));
+
+        List<GeneratedQuizQuestion> reused = List.of(
+                new GeneratedQuizQuestion("q_bank_1", "Câu ngân hàng 1?", List.of("A", "B", "C", "D"), 0, "gt1"),
+                new GeneratedQuizQuestion("q_bank_2", "Câu ngân hàng 2?", List.of("A", "B", "C", "D"), 1, "gt2"));
+
+        when(courseService.findOwnedCourse("u-1", "c-1")).thenReturn(sampleCourse);
+        when(bankService.findRelevantQuestions(
+                eq("u-1"), eq(sampleCourse), eq("Cung và Cầu"), eq("Độ co giãn cầu theo giá"), anyString(), eq("medium"), eq(2)))
+                .thenReturn(reused);
+        when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("QuizQuestionSet"), anyMap()))
+                .thenReturn("""
+                        {
+                          "questions": [
+                            {"prompt": "Câu AI mới 1?", "options": ["A", "B", "C", "D"], "correctIndex": 0, "explanation": "ok1"},
+                            {"prompt": "Câu AI mới 2?", "options": ["A", "B", "C", "D"], "correctIndex": 1, "explanation": "ok2"},
+                            {"prompt": "Câu AI mới 3?", "options": ["A", "B", "C", "D"], "correctIndex": 2, "explanation": "ok3"}
+                          ]
+                        }
+                        """);
+
+        when(bankService.createDraftAttempt(
+                eq("u-1"), eq(sampleCourse), eq("stg-1"), eq("Cung và Cầu"), eq("les-1"), eq("Độ co giãn cầu theo giá"), eq("medium"), anyList()))
+                .thenReturn("draft_quiz_1");
+
+        List<GeneratedQuizQuestion> quiz = serviceWithBank.generateQuiz(
+                "u-1",
+                "c-1",
+                new GenerateQuizRequest("stg-1", "Cung và Cầu", "les-1", "Độ co giãn cầu theo giá", 5, "medium", true));
+
+        assertThat(quiz).hasSize(5);
+        assertThat(quiz.get(0).attemptId()).isEqualTo("draft_quiz_1");
+        assertThat(quiz).extracting(GeneratedQuizQuestion::prompt)
+                .contains("Câu ngân hàng 1?", "Câu ngân hàng 2?", "Câu AI mới 1?", "Câu AI mới 2?", "Câu AI mới 3?");
+
+        ArgumentCaptor<String> promptCaptor = ArgumentCaptor.forClass(String.class);
+        verify(openAiClient).generateStructuredJson(anyString(), promptCaptor.capture(), eq("QuizQuestionSet"), anyMap());
+        assertThat(promptCaptor.getValue())
+                .contains("Số câu hỏi: 3")
+                .contains("Độ co giãn cầu theo giá")
+                .contains("Câu ngân hàng 1?");
+        verify(bankService).saveGeneratedQuestions(
+                eq("u-1"), eq(sampleCourse), eq("Cung và Cầu"), eq("Độ co giãn cầu theo giá"), eq("medium"), anyList());
+    }
+
+    @Test
+    void generateQuizSkipsBankLookupWhenReuseFlagIsFalseButStillSavesNewQuestions() {
+        QuizBankService bankService = org.mockito.Mockito.mock(QuizBankService.class);
+        CourseAiService serviceWithBank = new CourseAiService(
+                courseService, courseRepository, openAiClient, new ObjectMapper(), new DocumentChunker(), bankService);
+
+        when(courseService.findOwnedCourse("u-1", "c-1")).thenReturn(sampleCourse);
+        when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("QuizQuestionSet"), anyMap()))
+                .thenReturn("""
+                        {
+                          "questions": [
+                            {"prompt": "Câu mới A?", "options": ["A", "B", "C", "D"], "correctIndex": 0, "explanation": "ok"},
+                            {"prompt": "Câu mới B?", "options": ["A", "B", "C", "D"], "correctIndex": 1, "explanation": "ok"},
+                            {"prompt": "Câu mới C?", "options": ["A", "B", "C", "D"], "correctIndex": 2, "explanation": "ok"}
+                          ]
+                        }
+                        """);
+
+        List<GeneratedQuizQuestion> quiz = serviceWithBank.generateQuiz(
+                "u-1", "c-1", new GenerateQuizRequest(null, "Cung cầu", null, null, 3, "basic", false));
+
+        assertThat(quiz).hasSize(3);
+        verify(bankService, never()).findRelevantQuestions(any(), any(), any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyInt());
+        verify(bankService).saveGeneratedQuestions(eq("u-1"), eq(sampleCourse), eq("Cung cầu"), eq(null), eq("basic"), anyList());
+    }
+
+    @Test
     void generateQuizAndEssayAndAskTutorSelectRelevantChunksMatchingTopic() {
         Course multiDocCourse = new Course("u-1", "Kinh tế vi mô", null, null, List.of());
         multiDocCourse.setId("c-multi");
@@ -492,6 +578,116 @@ class CourseAiServiceTest {
         AskTutorResponse tutor = aiService.askTutor("u-1", "c-1", new AskTutorRequest("Khi nào đường cầu dịch chuyển?", null, null, List.of()));
         assertThat(tutor.answer()).contains("thu nhập");
         assertThat(tutor.citedDocuments()).containsExactly("chuong1.pdf");
+    }
+
+    @Test
+    void analyzeQuizWeaknessesSendsMissedQuestionsAndRoadmapSanitizesLinksAndPersistsToAttempt() {
+        QuizBankService bankService = org.mockito.Mockito.mock(QuizBankService.class);
+        CourseAiService serviceWithBank = new CourseAiService(
+                courseService, courseRepository, openAiClient, new ObjectMapper(), new DocumentChunker(), bankService);
+
+        StageLesson lesson1 = new StageLesson(
+                "les-bool", "Các định luật Đại số Boole", 25, LessonMastery.UNRATED,
+                List.of(), List.of(), List.of());
+        StageLesson lesson2 = new StageLesson(
+                "les-logic", "Phép kéo theo và tương đương lôgích", 20, LessonMastery.UNRATED,
+                List.of(), List.of(), List.of());
+        StudyStage stage = new StudyStage(
+                "stg-1", "Lôgích và Đại số Boole", false, "Nền tảng Boole", 45, List.of(), List.of(lesson1, lesson2));
+        sampleCourse.setStages(List.of(stage));
+
+        when(courseService.findOwnedCourse("u-1", "c-1")).thenReturn(sampleCourse);
+        when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("QuizWeaknessAnalysis"), anyMap()))
+                .thenReturn("""
+                        {
+                          "summary": "Bạn đang nhầm ở định luật hấp thụ và phép biến đổi kéo theo.",
+                          "weakAreas": [
+                            {
+                              "topic": "Định luật hấp thụ trong Đại số Boole",
+                              "whyMistaken": "Bạn chọn nhầm b thay vì a do chưa nhớ luật $a \\\\lor (a \\\\land b) = a$.",
+                              "studyAction": "Ôn lại bảng định luật Boole và tự lập bảng chân trị kiểm chứng.",
+                              "questionNumbers": [2, 99],
+                              "suggestedStageId": "stg-1",
+                              "suggestedLessonId": "les-bool",
+                              "suggestedLessonTitle": "Các định luật Đại số Boole"
+                            },
+                            {
+                              "topic": "Phép kéo theo lôgích",
+                              "whyMistaken": "Bạn bỏ trống câu hỏi này.",
+                              "studyAction": "Ghi nhớ $p \\\\Rightarrow q \\\\equiv \\\\bar{p} \\\\lor q$.",
+                              "questionNumbers": [3],
+                              "suggestedStageId": "stg-fake",
+                              "suggestedLessonId": "les-fake",
+                              "suggestedLessonTitle": "Bài không tồn tại"
+                            }
+                          ]
+                        }
+                        """);
+
+        AnalyzeQuizWeaknessRequest req = new AnalyzeQuizWeaknessRequest(
+                "att-1",
+                "Lôgích và Đại số Boole",
+                null,
+                List.of(
+                        new MissedQuizQuestion(
+                                2,
+                                "Theo tính chất hấp thụ, a v (a ^ b) bằng gì?",
+                                List.of("a", "b", "0", "1"),
+                                1,
+                                0,
+                                "Luật hấp thụ cho a v (a ^ b) = a."),
+                        new MissedQuizQuestion(
+                                3,
+                                "Mệnh đề p => q tương đương với mệnh đề nào?",
+                                List.of("not p v q", "p ^ q", "not q v p", "p v q"),
+                                -1,
+                                0,
+                                "p => q chỉ sai khi p đúng và q sai.")));
+
+        CompletedQuizRecord.QuizWeaknessAnalysis result = serviceWithBank.analyzeQuizWeaknesses("u-1", "c-1", req);
+
+        assertThat(result.summary()).contains("định luật hấp thụ");
+        assertThat(result.analyzedAt()).isNotNull();
+        assertThat(result.weakAreas()).hasSize(2);
+
+        CompletedQuizRecord.WeakKnowledgeArea area1 = result.weakAreas().get(0);
+        assertThat(area1.questionNumbers()).containsExactly(2);
+        assertThat(area1.suggestedStageId()).isEqualTo("stg-1");
+        assertThat(area1.suggestedLessonId()).isEqualTo("les-bool");
+        assertThat(area1.suggestedLessonTitle()).isEqualTo("Các định luật Đại số Boole");
+
+        CompletedQuizRecord.WeakKnowledgeArea area2 = result.weakAreas().get(1);
+        assertThat(area2.questionNumbers()).containsExactly(3);
+        assertThat(area2.suggestedStageId()).isNull();
+        assertThat(area2.suggestedLessonId()).isNull();
+        assertThat(area2.suggestedLessonTitle()).isNull();
+
+        ArgumentCaptor<String> promptCaptor = ArgumentCaptor.forClass(String.class);
+        verify(openAiClient).generateStructuredJson(anyString(), promptCaptor.capture(), eq("QuizWeaknessAnalysis"), anyMap());
+        assertThat(promptCaptor.getValue())
+                .contains("Câu 2")
+                .contains("Đáp án học viên chọn: b")
+                .contains("Đáp án học viên chọn: Chưa chọn đáp án")
+                .contains("les-bool")
+                .contains("Các định luật Đại số Boole");
+
+        verify(bankService).saveWeaknessAnalysis(eq("u-1"), eq("c-1"), eq("att-1"), eq(result));
+    }
+
+    @Test
+    void analyzeQuizWeaknessesRejectsEmptyMissedQuestions() {
+        when(courseService.findOwnedCourse("u-1", "c-1")).thenReturn(sampleCourse);
+
+        assertThatThrownBy(() -> aiService.analyzeQuizWeaknesses(
+                "u-1",
+                "c-1",
+                new AnalyzeQuizWeaknessRequest("att-1", "Chặng 1", null, List.of())))
+                .isInstanceOf(CourseException.class)
+                .satisfies(ex -> {
+                    CourseException ce = (CourseException) ex;
+                    assertThat(ce.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+                });
+        verify(openAiClient, never()).generateStructuredJson(anyString(), anyString(), anyString(), anyMap());
     }
 
     @Test

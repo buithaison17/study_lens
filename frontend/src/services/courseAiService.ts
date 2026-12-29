@@ -6,7 +6,10 @@ import {
   tokenStorage,
   type BackendApiErrorPayload,
 } from '@/lib/apiClient'
-import type { StudySubject } from '@/services/studyService'
+import type {
+  QuizWeaknessAnalysis,
+  StudySubject,
+} from '@/services/studyService'
 
 export interface RoadmapProgressEvent {
   percent: number
@@ -23,6 +26,16 @@ export interface GeneratedQuizQuestion {
   id: string
   prompt: string
   options: string[]
+  correctIndex: number
+  explanation: string
+  attemptId?: string
+}
+
+export interface MissedQuizQuestionInput {
+  questionNumber: number
+  prompt: string
+  options: string[]
+  selectedIndex: number
   correctIndex: number
   explanation: string
 }
@@ -195,16 +208,41 @@ export const courseAiService = {
     courseId: string
     stageId?: string
     stageTitle: string
+    lessonId?: string
+    lessonTitle?: string
     count: number
     difficulty: QuizDifficulty
+    reuseQuestionBank?: boolean
   }): Promise<GeneratedQuizQuestion[]> {
     const { data } = await apiClient.post<GeneratedQuizQuestion[]>(
       `/api/v1/courses/${encodeURIComponent(input.courseId)}/ai/quiz`,
       {
         stageId: input.stageId,
         stageTitle: input.stageTitle,
+        lessonId: input.lessonId,
+        lessonTitle: input.lessonTitle,
         count: input.count,
         difficulty: input.difficulty,
+        reuseQuestionBank: input.reuseQuestionBank ?? true,
+      },
+    )
+    return data
+  },
+
+  async analyzeQuizWeaknesses(input: {
+    courseId: string
+    attemptId?: string
+    stageTitle: string
+    lessonTitle?: string
+    missedQuestions: MissedQuizQuestionInput[]
+  }): Promise<QuizWeaknessAnalysis> {
+    const { data } = await apiClient.post<QuizWeaknessAnalysis>(
+      `/api/v1/courses/${encodeURIComponent(input.courseId)}/ai/quiz/analyze`,
+      {
+        attemptId: input.attemptId,
+        stageTitle: input.stageTitle,
+        lessonTitle: input.lessonTitle,
+        missedQuestions: input.missedQuestions,
       },
     )
     return data

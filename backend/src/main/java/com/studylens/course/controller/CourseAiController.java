@@ -2,6 +2,7 @@ package com.studylens.course.controller;
 
 import com.studylens.common.dto.ApiErrorResponse;
 import com.studylens.common.security.AuthPrincipal;
+import com.studylens.course.dto.CourseAiDtos.AnalyzeQuizWeaknessRequest;
 import com.studylens.course.dto.CourseAiDtos.AskTutorRequest;
 import com.studylens.course.dto.CourseAiDtos.AskTutorResponse;
 import com.studylens.course.dto.CourseAiDtos.EvaluateEssayRequest;
@@ -13,6 +14,7 @@ import com.studylens.course.dto.CourseAiDtos.GenerateRoadmapResponse;
 import com.studylens.course.dto.CourseAiDtos.GeneratedEssayExercise;
 import com.studylens.course.dto.CourseAiDtos.GeneratedQuizQuestion;
 import com.studylens.course.exception.CourseException;
+import com.studylens.course.model.CompletedQuizRecord;
 import com.studylens.course.service.CourseAiService;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
@@ -110,6 +112,14 @@ public class CourseAiController {
             @PathVariable String courseId,
             @Valid @RequestBody GenerateQuizRequest request) {
         return ResponseEntity.ok(courseAiService.generateQuiz(principal.id(), courseId, request));
+    }
+
+    @PostMapping("/quiz/analyze")
+    public ResponseEntity<CompletedQuizRecord.QuizWeaknessAnalysis> analyzeQuizWeaknesses(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable String courseId,
+            @Valid @RequestBody AnalyzeQuizWeaknessRequest request) {
+        return ResponseEntity.ok(courseAiService.analyzeQuizWeaknesses(principal.id(), courseId, request));
     }
 
     @PostMapping("/essays")
