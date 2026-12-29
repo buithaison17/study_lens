@@ -87,7 +87,11 @@ public final class CourseDtos {
     }
 
     public record RecordEssayAttemptRequest(
+            String attemptId,
+            String stageId,
             @NotBlank(message = "Tên chặng không được để trống.") String stageTitle,
+            String lessonId,
+            String lessonTitle,
             @NotBlank String style,
             @NotBlank String prompt,
             String draft,
@@ -96,7 +100,30 @@ public final class CourseDtos {
             String aiFeedback,
             Integer passedCount,
             Integer totalQuestions,
-            List<CompletedEssayRecord.CompletedEssayItem> items) {}
+            List<CompletedEssayRecord.CompletedEssayItem> items) {
+
+        public RecordEssayAttemptRequest(
+                String stageTitle,
+                String style,
+                String prompt,
+                String draft,
+                List<String> rubricPoints,
+                int checkedCount,
+                String aiFeedback,
+                Integer passedCount,
+                Integer totalQuestions,
+                List<CompletedEssayRecord.CompletedEssayItem> items) {
+            this(null, null, stageTitle, null, null, style, prompt, draft, rubricPoints,
+                    checkedCount, aiFeedback, passedCount, totalQuestions, items);
+        }
+    }
+
+    public record AttemptPageResponse<T>(
+            List<T> items,
+            long total,
+            int page,
+            int size,
+            boolean hasMore) {}
 
     public record CourseDocumentResponse(
             String id,
@@ -137,10 +164,23 @@ public final class CourseDtos {
             Instant createdAt) {
 
         public static CourseResponse from(Course course) {
-            return from(course, course.getQuizHistory() != null ? course.getQuizHistory() : List.of());
+            return from(
+                    course,
+                    course.getQuizHistory() != null ? course.getQuizHistory() : List.of(),
+                    course.getEssayHistory() != null ? course.getEssayHistory() : List.of());
         }
 
         public static CourseResponse from(Course course, List<CompletedQuizRecord> quizHistory) {
+            return from(
+                    course,
+                    quizHistory,
+                    course.getEssayHistory() != null ? course.getEssayHistory() : List.of());
+        }
+
+        public static CourseResponse from(
+                Course course,
+                List<CompletedQuizRecord> quizHistory,
+                List<CompletedEssayRecord> essayHistory) {
             List<CourseDocumentResponse> docs = course.getDocuments() == null
                     ? List.of()
                     : course.getDocuments().stream()
@@ -153,7 +193,9 @@ public final class CourseDtos {
                             .filter(s -> s.getDeletedAt() == null)
                             .toList();
             List<CompletedQuizRecord> resolvedHistory = quizHistory != null ? quizHistory : List.of();
+            List<CompletedEssayRecord> resolvedEssayHistory = essayHistory != null ? essayHistory : List.of();
             int resolvedSessions = Math.max(course.getQuizSessions(), resolvedHistory.size());
+            int resolvedEssaySessions = Math.max(course.getEssaySessions(), resolvedEssayHistory.size());
             return new CourseResponse(
                     course.getId(),
                     course.getName(),
@@ -168,9 +210,9 @@ public final class CourseDtos {
                     activeStages,
                     docs,
                     resolvedSessions,
-                    course.getEssaySessions(),
+                    resolvedEssaySessions,
                     resolvedHistory,
-                    course.getEssayHistory() != null ? course.getEssayHistory() : List.of(),
+                    resolvedEssayHistory,
                     course.getCreatedAt());
         }
     }

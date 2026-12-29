@@ -40,12 +40,26 @@ public class RestOpenAiClient implements OpenAiClient {
     private final String apiKey;
     private final String baseUrl;
     private final String model;
+    private final boolean directChatCompletions;
+    private final String chatCompletionsUri;
 
     public RestOpenAiClient(AppProperties properties) {
         AppProperties.OpenAi cfg = properties.openai();
         this.apiKey = cfg != null && cfg.apiKey() != null ? cfg.apiKey().trim() : "";
         this.baseUrl = cfg != null && cfg.baseUrl() != null ? cfg.baseUrl().trim().replaceAll("/+$", "") : "";
         this.model = cfg != null && cfg.model() != null ? cfg.model().trim() : "";
+
+        String lowerUrl = this.baseUrl.toLowerCase();
+        if (lowerUrl.endsWith("/chat/completions")) {
+            this.directChatCompletions = true;
+            this.chatCompletionsUri = "";
+        } else if (lowerUrl.endsWith("/chat")) {
+            this.directChatCompletions = true;
+            this.chatCompletionsUri = "/completions";
+        } else {
+            this.directChatCompletions = false;
+            this.chatCompletionsUri = "/chat/completions";
+        }
 
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         if (cfg != null && cfg.timeoutSeconds() > 0) {
@@ -71,6 +85,14 @@ public class RestOpenAiClient implements OpenAiClient {
             Map<String, Object> jsonSchema) {
         ensureConfigured();
 
+        List<Map<String, String>> messages = List.of(
+                Map.of("role", "system", "content", appendSchemaInstruction(systemPrompt, jsonSchema)),
+                Map.of("role", "user", "content", userPrompt));
+
+        if (directChatCompletions) {
+            return unwrapJson(callChatCompletionsApi(messages));
+        }
+
         Map<String, Object> format = new LinkedHashMap<>();
         format.put("type", "json_schema");
         format.put("name", schemaName);
@@ -80,12 +102,10 @@ public class RestOpenAiClient implements OpenAiClient {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("model", model);
         payload.put("stream", false);
-        payload.put("input", List.of(
-                Map.of("role", "system", "content", appendSchemaInstruction(systemPrompt, jsonSchema)),
-                Map.of("role", "user", "content", userPrompt)));
+        payload.put("input", messages);
         payload.put("text", Map.of("format", format));
 
-        return unwrapJson(callResponsesApi(payload));
+        return unwrapJson(callResponsesWithFallback(payload, messages));
     }
 
     @Override
@@ -96,51 +116,91 @@ public class RestOpenAiClient implements OpenAiClient {
         messages.add(Map.of("role", "system", "content", systemPrompt));
         messages.addAll(inputMessages);
 
+        if (directChatCompletions) {
+            return stripEchoedTags(callChatCompletionsApi(messages));
+        }
+
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("model", model);
         payload.put("stream", false);
         payload.put("input", messages);
 
-        return stripEchoedTags(callResponsesApi(payload));
+        return stripEchoedTags(callResponsesWithFallback(payload, messages));
     }
 
-    private String callResponsesApi(Map<String, Object> payload) {
+    private String callResponsesWithFallback(Map<String, Object> responsesPayload, List<Map<String, String>> messages) {
         try {
-            JsonNode root = restClient.post()
-                    .uri("/responses")
-                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey)
-                    .body(payload)
-                    .retrieve()
-                    .body(JsonNode.class);
-
-            String text = extractOutputText(root);
-            if (text == null || text.isBlank()) {
-                throw new CourseException(
-                        CourseErrorCode.AI_UPSTREAM_ERROR,
-                        HttpStatus.BAD_GATEWAY,
-                        "AI không trả về nội dung hợp lệ. Vui lòng thử lại.");
-            }
-            return text;
+            return executePost("/responses", responsesPayload);
         } catch (HttpStatusCodeException ex) {
             int code = ex.getStatusCode().value();
-            log.warn("OpenAI Responses API returned status {}", code);
-            if (code == 429) {
-                throw new CourseException(
-                        CourseErrorCode.AI_RATE_LIMITED,
-                        HttpStatus.TOO_MANY_REQUESTS,
-                        "Hệ thống AI đang quá tải hoặc vượt giới hạn lượt gọi. Vui lòng thử lại sau ít phút.");
+            if (code == 404 || code == 405) {
+                log.info("AI endpoint /responses returned {}; falling back to {}", code, chatCompletionsUri);
+                return callChatCompletionsApi(messages);
             }
-            throw new CourseException(
-                    CourseErrorCode.AI_UPSTREAM_ERROR,
-                    HttpStatus.BAD_GATEWAY,
-                    "Không thể xử lý yêu cầu với dịch vụ AI lúc này. Vui lòng thử lại sau.");
+            throw translateHttpError(ex);
         } catch (RestClientException ex) {
-            log.warn("OpenAI Responses API network/timeout error: {}", ex.getMessage());
+            throw translateNetworkError(ex);
+        }
+    }
+
+    private String callChatCompletionsApi(List<Map<String, String>> messages) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("model", model);
+        payload.put("stream", false);
+        payload.put("messages", messages);
+
+        try {
+            return executePost(chatCompletionsUri, payload);
+        } catch (HttpStatusCodeException ex) {
+            throw translateHttpError(ex);
+        } catch (RestClientException ex) {
+            throw translateNetworkError(ex);
+        }
+    }
+
+    private String executePost(String uri, Map<String, Object> payload) {
+        JsonNode root = restClient.post()
+                .uri(uri)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey)
+                .body(payload)
+                .retrieve()
+                .body(JsonNode.class);
+
+        String text = extractOutputText(root);
+        if (text == null || text.isBlank()) {
             throw new CourseException(
                     CourseErrorCode.AI_UPSTREAM_ERROR,
                     HttpStatus.BAD_GATEWAY,
-                    "Kết nối tới dịch vụ AI bị gián đoạn hoặc quá thời gian chờ. Vui lòng thử lại.");
+                    "AI không trả về nội dung hợp lệ. Vui lòng thử lại.");
         }
+        return text;
+    }
+
+    private CourseException translateHttpError(HttpStatusCodeException ex) {
+        int code = ex.getStatusCode().value();
+        String body = ex.getResponseBodyAsString();
+        String snippet = (body == null || body.isBlank())
+                ? ""
+                : body.substring(0, Math.min(200, body.length())).replace('\n', ' ');
+        log.warn("OpenAI API returned status {}: {}", code, snippet);
+        if (code == 429) {
+            return new CourseException(
+                    CourseErrorCode.AI_RATE_LIMITED,
+                    HttpStatus.TOO_MANY_REQUESTS,
+                    "Hệ thống AI đang quá tải hoặc vượt giới hạn lượt gọi. Vui lòng thử lại sau ít phút.");
+        }
+        return new CourseException(
+                CourseErrorCode.AI_UPSTREAM_ERROR,
+                HttpStatus.BAD_GATEWAY,
+                "Không thể xử lý yêu cầu với dịch vụ AI lúc này. Vui lòng thử lại sau.");
+    }
+
+    private CourseException translateNetworkError(RestClientException ex) {
+        log.warn("OpenAI API network/timeout error: {}", ex.getMessage());
+        return new CourseException(
+                CourseErrorCode.AI_UPSTREAM_ERROR,
+                HttpStatus.BAD_GATEWAY,
+                "Kết nối tới dịch vụ AI bị gián đoạn hoặc quá thời gian chờ. Vui lòng thử lại.");
     }
 
     private void ensureConfigured() {
@@ -164,7 +224,8 @@ public class RestOpenAiClient implements OpenAiClient {
     }
 
     static String stripEchoedTags(String raw) {
-        if (raw == null) return null;
+        if (raw == null)
+            return null;
         String cleaned = raw;
         Matcher endTag = END_USER_REQUEST_TAG.matcher(cleaned);
         int lastEnd = -1;
@@ -179,11 +240,14 @@ public class RestOpenAiClient implements OpenAiClient {
     }
 
     static String unwrapJson(String raw) {
-        if (raw == null) return null;
+        if (raw == null)
+            return null;
         String cleaned = stripEchoedTags(raw);
-        if (cleaned.isEmpty()) return cleaned;
+        if (cleaned.isEmpty())
+            return cleaned;
 
-        // 1. Prefer the last fenced code block containing a JSON object (avoids braces inside echoed prose/code).
+        // 1. Prefer the last fenced code block containing a JSON object (avoids braces
+        // inside echoed prose/code).
         List<String> fencedCandidates = new ArrayList<>();
         Matcher fenceMatcher = FENCED_BLOCK_PATTERN.matcher(cleaned);
         while (fenceMatcher.find()) {
@@ -251,7 +315,8 @@ public class RestOpenAiClient implements OpenAiClient {
             if (c == '"') {
                 inString = true;
             } else if (c == '{') {
-                if (depth == 0) start = i;
+                if (depth == 0)
+                    start = i;
                 depth++;
             } else if (c == '}') {
                 if (depth > 0) {
@@ -267,7 +332,8 @@ public class RestOpenAiClient implements OpenAiClient {
     }
 
     static String extractOutputText(JsonNode root) {
-        if (root == null) return null;
+        if (root == null)
+            return null;
         if (root.has("output_text") && root.get("output_text").isTextual()) {
             return root.get("output_text").asText();
         }
@@ -277,7 +343,8 @@ public class RestOpenAiClient implements OpenAiClient {
             StringBuilder sb = new StringBuilder();
             for (JsonNode item : output) {
                 JsonNode content = item.get("content");
-                if (content == null || !content.isArray()) continue;
+                if (content == null || !content.isArray())
+                    continue;
                 for (JsonNode part : content) {
                     String type = part.path("type").asText();
                     if (("output_text".equals(type) || "text".equals(type)) && part.has("text")) {
@@ -285,10 +352,12 @@ public class RestOpenAiClient implements OpenAiClient {
                     }
                 }
             }
-            if (!sb.isEmpty()) return sb.toString();
+            if (!sb.isEmpty())
+                return sb.toString();
         }
 
-        // OpenAI-compatible proxies may return Chat Completions choices[] envelope even on /responses.
+        // OpenAI-compatible proxies may return Chat Completions choices[] envelope even
+        // on /responses.
         JsonNode choices = root.get("choices");
         if (choices != null && choices.isArray() && !choices.isEmpty()) {
             JsonNode content = choices.get(0).path("message").get("content");
@@ -302,7 +371,8 @@ public class RestOpenAiClient implements OpenAiClient {
                         sb.append(part.get("text").asText());
                     }
                 }
-                if (!sb.isEmpty()) return sb.toString();
+                if (!sb.isEmpty())
+                    return sb.toString();
             }
         }
         return null;

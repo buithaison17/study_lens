@@ -10,9 +10,12 @@ import { toast } from 'sonner'
 import {
   AlertTriangleIcon,
   ArrowLeftIcon,
+  BookOpenIcon,
   CheckCircle2Icon,
   PenLineIcon,
+  RefreshCwIcon,
   RotateCcwIcon,
+  SparklesIcon,
   XCircleIcon,
 } from 'lucide-react'
 import {
@@ -38,6 +41,7 @@ import {
 } from '@/components/ui/empty'
 import { Field, FieldLabel } from '@/components/ui/field'
 import { Separator } from '@/components/ui/separator'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import { ApiClientError } from '@/lib/apiClient'
@@ -46,13 +50,31 @@ import {
   type EssayPromptStyle,
   type GeneratedEssayExercise,
 } from '@/services/courseAiService'
-import { studyService, type StudySubject } from '@/services/studyService'
+import {
+  cleanLessonTitle,
+  cleanStageTitle,
+  studyService,
+  type QuizWeaknessAnalysis,
+  type StudySubject,
+} from '@/services/studyService'
 
 export interface ActiveEssaySession {
+  attemptId?: string
   courseId: string
+  stageId?: string
   stageTitle: string
+  lessonId?: string
+  lessonTitle?: string
   style: EssayPromptStyle
   exercises: GeneratedEssayExercise[]
+}
+
+interface GradedEssayResult {
+  passed: boolean
+  scorePercent: number
+  feedback: string
+  missingPoints: string[]
+  suggestedImprovements: string[]
 }
 
 const ACTIVE_ESSAY_STORAGE_KEY = 'studylens_active_essay_session'
@@ -95,8 +117,24 @@ export function EssayTakePage() {
   const [checkedMap, setCheckedMap] = useState<
     Record<string, Record<number, boolean>>
   >({})
+  const [gradedResults, setGradedResults] = useState<
+    Record<string, GradedEssayResult>
+  >({})
   const [submitted, setSubmitted] = useState<boolean>(false)
+  const [isRetaking, setIsRetaking] = useState<boolean>(false)
+  const [isGrading, setIsGrading] = useState<boolean>(false)
+  const [gradingProgress, setGradingProgress] = useState<{
+    current: number
+    total: number
+  } | null>(null)
   const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false)
+  const [persistedAttemptId, setPersistedAttemptId] = useState<
+    string | undefined
+  >(undefined)
+  const [weaknessAnalysis, setWeaknessAnalysis] =
+    useState<QuizWeaknessAnalysis | null>(null)
+  const [isAnalyzingWeakness, setIsAnalyzingWeakness] = useState(false)
+  const [weaknessError, setWeaknessError] = useState<string | null>(null)
 
   useEffect(() => {
     if (!courseId) return
@@ -111,15 +149,28 @@ export function EssayTakePage() {
           if (attempt) {
             const nextDrafts: Record<string, string> = {}
             const nextChecked: Record<string, Record<number, boolean>> = {}
+            const nextGraded: Record<string, GradedEssayResult> = {}
+            const isAttemptSubmitted = attempt.submitted !== false
+
             if (attempt.items && attempt.items.length > 0) {
               attempt.items.forEach((item, idx) => {
                 const key = `${attempt.id}_e_${idx}`
-                nextDrafts[key] = item.draft
+                nextDrafts[key] = item.draft ?? ''
                 const map: Record<number, boolean> = {}
-                item.checkedIndices.forEach((i) => {
+                ;(item.checkedIndices ?? []).forEach((i) => {
                   map[i] = true
                 })
                 nextChecked[key] = map
+                if (isAttemptSubmitted) {
+                  nextGraded[key] = {
+                    passed: item.passed,
+                    scorePercent:
+                      item.scorePercent ?? (item.passed ? 75 : 40),
+                    feedback: item.aiFeedback ?? '',
+                    missingPoints: item.missingPoints ?? [],
+                    suggestedImprovements: item.suggestedImprovements ?? [],
+                  }
+                }
               })
             } else {
               const key = `${attempt.id}_e_0`
@@ -129,10 +180,28 @@ export function EssayTakePage() {
                 map[i] = true
               }
               nextChecked[key] = map
+              if (isAttemptSubmitted) {
+                const passedLegacy =
+                  (attempt.passedCount ??
+                    (attempt.checkedCount >= attempt.rubricPoints.length - 1
+                      ? 1
+                      : 0)) > 0
+                nextGraded[key] = {
+                  passed: passedLegacy,
+                  scorePercent: passedLegacy ? 75 : 40,
+                  feedback: attempt.aiFeedback,
+                  missingPoints: [],
+                  suggestedImprovements: [],
+                }
+              }
             }
             setDrafts(nextDrafts)
             setCheckedMap(nextChecked)
-            setSubmitted(true)
+            setGradedResults(nextGraded)
+            setSubmitted(isAttemptSubmitted)
+            setPersistedAttemptId(attempt.id)
+            setWeaknessAnalysis(attempt.weaknessAnalysis ?? null)
+            setWeaknessError(null)
           }
         }
       })
@@ -157,8 +226,15 @@ export function EssayTakePage() {
 
   const activeSession: ActiveEssaySession | null = historicalAttempt
     ? {
+        attemptId:
+          historicalAttempt.submitted === false
+            ? historicalAttempt.id
+            : undefined,
         courseId: courseId ?? '',
+        stageId: historicalAttempt.stageId,
         stageTitle: historicalAttempt.stageTitle,
+        lessonId: historicalAttempt.lessonId,
+        lessonTitle: historicalAttempt.lessonTitle,
         style: historicalAttempt.style,
         exercises:
           historicalAttempt.items && historicalAttempt.items.length > 0
@@ -232,7 +308,21 @@ export function EssayTakePage() {
     const checkedIndices = Object.entries(checked)
       .filter(([, v]) => v)
       .map(([k]) => Number(k))
-    const result = courseAiService.evaluateEssayAnswer({
+    const savedGrade = gradedResults[ex.id]
+    if (savedGrade) {
+      return {
+        exercise: ex,
+        questionNumber: idx + 1,
+        draft,
+        checkedIndices,
+        passed: savedGrade.passed,
+        scorePercent: savedGrade.scorePercent,
+        feedback: savedGrade.feedback,
+        missingPoints: savedGrade.missingPoints,
+        suggestedImprovements: savedGrade.suggestedImprovements,
+      }
+    }
+    const heuristic = courseAiService.evaluateEssayAnswer({
       draft,
       rubricPoints: ex.rubricPoints,
       checkedCount: checkedIndices.length,
@@ -242,8 +332,11 @@ export function EssayTakePage() {
       questionNumber: idx + 1,
       draft,
       checkedIndices,
-      passed: result.passed,
-      feedback: result.feedback,
+      passed: heuristic.passed,
+      scorePercent: heuristic.passed ? 75 : 35,
+      feedback: heuristic.feedback,
+      missingPoints: [] as string[],
+      suggestedImprovements: [] as string[],
     }
   })
 
@@ -252,7 +345,13 @@ export function EssayTakePage() {
   ).length
   const unwrittenCount = exercises.length - writtenCount
   const passedCount = evaluations.filter((ev) => ev.passed).length
-  const needWorkItems = evaluations.filter((ev) => !ev.passed)
+  const averageScore = Math.round(
+    evaluations.reduce((sum, ev) => sum + ev.scorePercent, 0) /
+      Math.max(1, evaluations.length),
+  )
+  const needWorkItems = evaluations.filter(
+    (ev) => !ev.passed || ev.scorePercent < 80,
+  )
 
   function scrollToQuestion(index: number) {
     const el = document.getElementById(`essay-question-${index + 1}`)
@@ -266,40 +365,199 @@ export function EssayTakePage() {
     })
   }
 
-  async function handleConfirmSubmit() {
-    if (!subject || !activeSession) return
-    setConfirmSubmitOpen(false)
-    setSubmitted(true)
-
-    const firstEval = evaluations[0]
+  async function runWeaknessAnalysis(
+    targetAttemptId?: string,
+    overrideWeak = needWorkItems,
+  ) {
+    if (!subject || !activeSession || overrideWeak.length === 0) return
+    setIsAnalyzingWeakness(true)
+    setWeaknessError(null)
+    const resolvedAttemptId =
+      targetAttemptId ??
+      persistedAttemptId ??
+      (isRetaking ? undefined : activeSession.attemptId)
     try {
-      await studyService.saveEssayAttempt(subject.id, {
-      stageTitle: activeSession.stageTitle,
-      style: activeSession.style,
-      prompt: firstEval.exercise.prompt,
-      draft: firstEval.draft.trim(),
-      rubricPoints: firstEval.exercise.rubricPoints,
-      checkedCount: firstEval.checkedIndices.length,
-      aiFeedback: firstEval.feedback,
-      passedCount,
-      totalQuestions: exercises.length,
-      items: evaluations.map((ev) => ({
-        prompt: ev.exercise.prompt,
-        structureHint: ev.exercise.structureHint,
-        draft: ev.draft.trim(),
-        rubricPoints: ev.exercise.rubricPoints,
-        checkedIndices: ev.checkedIndices,
-        passed: ev.passed,
-        aiFeedback: ev.feedback,
-      })),
-    })
-      toast.success('Đã lưu bài tự luận vào lịch sử khóa học.')
+      const analysis = await courseAiService.analyzeEssayWeaknesses({
+        courseId: subject.id,
+        attemptId: resolvedAttemptId,
+        stageTitle: activeSession.stageTitle,
+        lessonTitle: activeSession.lessonTitle,
+        weakItems: overrideWeak.map((item) => ({
+          questionNumber: item.questionNumber,
+          prompt: item.exercise.prompt,
+          draft: item.draft.trim(),
+          scorePercent: item.scorePercent,
+          aiFeedback: item.feedback,
+          missingPoints: item.missingPoints,
+        })),
+      })
+      setWeaknessAnalysis(analysis)
+      if (resolvedAttemptId) {
+        setSubject((prev) =>
+          prev
+            ? {
+                ...prev,
+                essayHistory: prev.essayHistory?.map((item) =>
+                  item.id === resolvedAttemptId
+                    ? { ...item, weaknessAnalysis: analysis }
+                    : item,
+                ),
+              }
+            : prev,
+        )
+      }
+    } catch (error) {
+      setWeaknessError(
+        error instanceof ApiClientError
+          ? error.message
+          : 'AI chưa thể phân tích điểm yếu lúc này. Bạn có thể thử lại sau.',
+      )
+    } finally {
+      setIsAnalyzingWeakness(false)
+    }
+  }
+
+  async function handleConfirmSubmit() {
+    if (!subject || !activeSession || isGrading) return
+    setConfirmSubmitOpen(false)
+    setIsGrading(true)
+    setWeaknessAnalysis(null)
+    setWeaknessError(null)
+    setGradingProgress({ current: 0, total: exercises.length })
+
+    const nextGraded: Record<string, GradedEssayResult> = {}
+    const evaluatedItems: typeof evaluations = []
+
+    for (let i = 0; i < exercises.length; i += 1) {
+      const ex = exercises[i]
+      const draftText = (drafts[ex.id] ?? '').trim()
+      const checked = checkedMap[ex.id] ?? {}
+      const checkedIndices = Object.entries(checked)
+        .filter(([, v]) => v)
+        .map(([k]) => Number(k))
+
+      setGradingProgress({ current: i + 1, total: exercises.length })
+
+      let grade: GradedEssayResult
+      if (draftText.length === 0) {
+        grade = {
+          passed: false,
+          scorePercent: 0,
+          feedback:
+            'Bạn chưa viết nội dung cho câu này. Hãy ôn lại lý thuyết nền tảng và triển khai đủ 3 phần Mở bài – Thân bài – Kết luận.',
+          missingPoints: ex.rubricPoints,
+          suggestedImprovements: [
+            'Phác nhanh dàn ý dựa trên khung chấm điểm trước khi viết chi tiết.',
+          ],
+        }
+      } else {
+        try {
+          const aiRes = await courseAiService.evaluateEssayWithAi({
+            courseId: subject.id,
+            prompt: ex.prompt,
+            rubricPoints: ex.rubricPoints,
+            draft: draftText,
+            checkedIndices,
+          })
+          grade = {
+            passed: aiRes.passed,
+            scorePercent: aiRes.scorePercent,
+            feedback: aiRes.feedback,
+            missingPoints: aiRes.missingPoints ?? [],
+            suggestedImprovements: aiRes.suggestedImprovements ?? [],
+          }
+        } catch {
+          const fallback = courseAiService.evaluateEssayAnswer({
+            draft: draftText,
+            rubricPoints: ex.rubricPoints,
+            checkedCount: checkedIndices.length,
+          })
+          grade = {
+            passed: fallback.passed,
+            scorePercent: fallback.passed ? 70 : 40,
+            feedback: fallback.feedback,
+            missingPoints: [],
+            suggestedImprovements: [],
+          }
+        }
+      }
+
+      nextGraded[ex.id] = grade
+      evaluatedItems.push({
+        exercise: ex,
+        questionNumber: i + 1,
+        draft: draftText,
+        checkedIndices,
+        passed: grade.passed,
+        scorePercent: grade.scorePercent,
+        feedback: grade.feedback,
+        missingPoints: grade.missingPoints,
+        suggestedImprovements: grade.suggestedImprovements,
+      })
+    }
+
+    setGradedResults(nextGraded)
+    setSubmitted(true)
+    setIsGrading(false)
+    setGradingProgress(null)
+
+    const finalPassedCount = evaluatedItems.filter((ev) => ev.passed).length
+    const finalWeakItems = evaluatedItems.filter(
+      (ev) => !ev.passed || ev.scorePercent < 80,
+    )
+    const firstEval = evaluatedItems[0]
+
+    let savedAttemptId: string | undefined = isRetaking
+      ? undefined
+      : activeSession.attemptId
+
+    try {
+      const updatedCourse = await studyService.saveEssayAttempt(subject.id, {
+        attemptId: savedAttemptId,
+        stageId: activeSession.stageId,
+        stageTitle: activeSession.stageTitle,
+        lessonId: activeSession.lessonId,
+        lessonTitle: activeSession.lessonTitle,
+        style: activeSession.style,
+        prompt: firstEval.exercise.prompt,
+        draft: firstEval.draft,
+        rubricPoints: firstEval.exercise.rubricPoints,
+        checkedCount: firstEval.checkedIndices.length,
+        aiFeedback: firstEval.feedback,
+        passedCount: finalPassedCount,
+        totalQuestions: exercises.length,
+        items: evaluatedItems.map((ev) => ({
+          prompt: ev.exercise.prompt,
+          structureHint: ev.exercise.structureHint,
+          draft: ev.draft,
+          rubricPoints: ev.exercise.rubricPoints,
+          checkedIndices: ev.checkedIndices,
+          passed: ev.passed,
+          aiFeedback: ev.feedback,
+          scorePercent: ev.scorePercent,
+          missingPoints: ev.missingPoints,
+          suggestedImprovements: ev.suggestedImprovements,
+        })),
+      })
+      setSubject(updatedCourse)
+      const matchedId =
+        savedAttemptId &&
+        updatedCourse.essayHistory?.some((h) => h.id === savedAttemptId)
+          ? savedAttemptId
+          : updatedCourse.essayHistory?.[0]?.id
+      savedAttemptId = matchedId
+      setPersistedAttemptId(matchedId)
+      toast.success('AI đã chấm xong và lưu bài Tự luận vào lịch sử khóa học.')
     } catch (error) {
       toast.error(
         error instanceof ApiClientError
           ? error.message
           : 'Đã chấm bài nhưng chưa lưu được vào máy chủ.',
       )
+    }
+
+    if (finalWeakItems.length > 0) {
+      void runWeaknessAnalysis(savedAttemptId, finalWeakItems)
     }
 
     window.scrollTo({
@@ -313,7 +571,13 @@ export function EssayTakePage() {
   function handleRetry() {
     setDrafts({})
     setCheckedMap({})
+    setGradedResults({})
     setSubmitted(false)
+    setIsRetaking(true)
+    setPersistedAttemptId(undefined)
+    setWeaknessAnalysis(null)
+    setWeaknessError(null)
+    setIsAnalyzingWeakness(false)
   }
 
   return (
@@ -345,7 +609,10 @@ export function EssayTakePage() {
                 {subject.name}
               </span>
               <span className="truncate text-xs text-muted-foreground">
-                {activeSession.stageTitle}
+                {cleanStageTitle(activeSession.stageTitle)}
+                {activeSession.lessonTitle
+                  ? ` · ${cleanLessonTitle(activeSession.lessonTitle)}`
+                  : ''}
               </span>
             </div>
           </div>
@@ -356,7 +623,7 @@ export function EssayTakePage() {
             </Badge>
             <Badge variant="secondary" className="tabular-nums">
               {submitted
-                ? `Đạt ${passedCount}/${exercises.length} câu`
+                ? `Đạt ${passedCount}/${exercises.length} (${averageScore}%)`
                 : `Đã viết ${writtenCount}/${exercises.length}`}
             </Badge>
           </div>
@@ -370,6 +637,27 @@ export function EssayTakePage() {
           aria-label="Danh sách câu hỏi tự luận"
           className="flex flex-col gap-5 lg:col-span-8"
         >
+          {isGrading ? (
+            <section
+              aria-label="AI đang chấm bài tự luận"
+              className="flex flex-col gap-3 rounded-2xl border border-primary/30 bg-card p-5 sm:p-6"
+            >
+              <div className="flex items-center gap-2.5 text-sm font-semibold text-foreground">
+                <Spinner className="size-4 text-primary" />
+                <span className="tabular-nums">
+                  AI đang chấm bài tự luận của bạn
+                  {gradingProgress
+                    ? ` (câu ${gradingProgress.current}/${gradingProgress.total})…`
+                    : '…'}
+                </span>
+              </div>
+              <div className="flex flex-col gap-2">
+                <Skeleton className="h-4 w-2/3" />
+                <Skeleton className="h-3.5 w-full" />
+              </div>
+            </section>
+          ) : null}
+
           {submitted ? (
             <section
               aria-label="Kết quả bài Tự luận và phần kiến thức cần bổ sung"
@@ -383,65 +671,264 @@ export function EssayTakePage() {
                       aria-hidden="true"
                     />
                     <h2 className="font-heading text-2xl font-semibold text-foreground tabular-nums">
-                      Bạn đạt yêu cầu {passedCount}/{exercises.length} câu tự luận
+                      Bạn đạt {passedCount}/{exercises.length} câu (điểm TB{' '}
+                      {averageScore}%)
                     </h2>
                   </div>
                   <p className="text-sm text-muted-foreground">
-                    Phạm vi: {activeSession.stageTitle} ({getStyleLabel(activeSession.style)}).
+                    Phạm vi: {cleanStageTitle(activeSession.stageTitle)} (
+                    {getStyleLabel(activeSession.style)}).
                   </p>
                 </div>
 
                 <Badge className="bg-pillar-roadmap-bg text-pillar-roadmap-fg hover:bg-pillar-roadmap-bg tabular-nums">
                   {needWorkItems.length === 0
-                    ? 'Đạt đủ toàn bộ câu'
-                    : `Cần bổ sung ${needWorkItems.length} câu`}
+                    ? 'Đạt tốt toàn bộ câu'
+                    : `Cần củng cố ${needWorkItems.length} câu`}
                 </Badge>
               </div>
 
               <Separator />
 
               {needWorkItems.length === 0 ? (
-                <div className="rounded-xl bg-pillar-roadmap-bg/40 p-4 text-sm text-pillar-roadmap-fg">
-                  Rất tốt! Tất cả câu tự luận đều đủ ý trọng tâm và có độ dài trình
-                  bày hợp lý.
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-pillar-roadmap-bg/40 p-4 text-sm text-pillar-roadmap-fg">
+                  <span>
+                    Xuất sắc! Tất cả câu tự luận đều đạt điểm cao, đủ ý trọng tâm
+                    và lập luận rõ ràng.
+                  </span>
+                  <Link
+                    to={`/courses/${encodeURIComponent(subject.id)}?tab=quiz`}
+                    className={cn(
+                      buttonVariants({ size: 'sm' }),
+                      'auth-pressable shrink-0 font-medium',
+                    )}
+                  >
+                    <BookOpenIcon data-icon="inline-start" aria-hidden="true" />
+                    Luyện thêm Quiz
+                  </Link>
                 </div>
               ) : (
-                <div className="flex flex-col gap-3 rounded-xl border border-bento-streak-border bg-bento-streak-bg p-4">
-                  <div className="flex items-center gap-2 text-sm font-semibold text-pillar-essay-fg">
-                    <AlertTriangleIcon className="size-4 shrink-0" aria-hidden="true" />
-                    <span>
-                      Phần kiến thức cần bổ sung ({needWorkItems.length} câu chưa đạt)
-                    </span>
-                  </div>
-                  <ul className="flex flex-col gap-2.5">
-                    {needWorkItems.map((item) => (
-                      <li
-                        key={item.questionNumber}
-                        className="flex flex-col justify-between gap-2 rounded-xl bg-card/90 p-3.5 text-xs sm:flex-row sm:items-start"
+                <div className="flex flex-col gap-3.5 rounded-xl border border-bento-streak-border bg-bento-streak-bg p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-sm font-semibold text-pillar-essay-fg">
+                      <SparklesIcon
+                        className="size-4 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>
+                        {weaknessAnalysis
+                          ? `AI chẩn đoán kiến thức cần bổ sung (${weaknessAnalysis.weakAreas.length} mảng yếu)`
+                          : `Phần kiến thức cần bổ sung (${needWorkItems.length} câu cần cải thiện)`}
+                      </span>
+                    </div>
+
+                    {!isAnalyzingWeakness ? (
+                      <Button
+                        type="button"
+                        variant={weaknessAnalysis ? 'outline' : 'default'}
+                        size="xs"
+                        className={cn(
+                          weaknessAnalysis ? 'bg-card' : 'auth-pressable',
+                        )}
+                        onClick={() => void runWeaknessAnalysis()}
                       >
-                        <div className="flex min-w-0 flex-1 flex-col gap-1">
-                          <span className="font-semibold text-foreground">
-                            Câu {item.questionNumber}:{' '}
-                            <InlineRichText text={item.exercise.prompt} />
+                        {weaknessAnalysis ? (
+                          <>
+                            <RefreshCwIcon
+                              data-icon="inline-start"
+                              aria-hidden="true"
+                            />
+                            Phân tích lại
+                          </>
+                        ) : (
+                          <>
+                            <SparklesIcon
+                              data-icon="inline-start"
+                              aria-hidden="true"
+                            />
+                            AI phân tích điểm yếu
+                          </>
+                        )}
+                      </Button>
+                    ) : null}
+                  </div>
+
+                  {isAnalyzingWeakness ? (
+                    <div className="flex flex-col gap-3 rounded-xl bg-card/90 p-4">
+                      <div className="flex items-center gap-2 text-xs font-medium text-pillar-essay-fg">
+                        <Spinner className="size-4" />
+                        <span>
+                          AI đang tổng hợp các ý còn thiếu trong bài tự luận để
+                          gợi ý kiến thức &amp; bài học cần ôn lại…
+                        </span>
+                      </div>
+                      <div className="flex flex-col gap-2">
+                        <Skeleton className="h-4 w-3/4" />
+                        <Skeleton className="h-3.5 w-full" />
+                        <Skeleton className="h-3.5 w-5/6" />
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        {needWorkItems.map((item) => (
+                          <Button
+                            key={item.questionNumber}
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            className="bg-card"
+                            onClick={() =>
+                              scrollToQuestion(item.questionNumber - 1)
+                            }
+                          >
+                            Xem câu {item.questionNumber}
+                          </Button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : weaknessAnalysis ? (
+                    <div className="flex flex-col gap-3">
+                      <p className="rounded-xl bg-card/85 px-3.5 py-2.5 text-sm leading-relaxed text-foreground">
+                        <InlineRichText text={weaknessAnalysis.summary} />
+                      </p>
+
+                      <ul className="flex flex-col gap-2.5">
+                        {weaknessAnalysis.weakAreas.map((area, areaIdx) => {
+                          const lessonHref = area.suggestedStageId
+                            ? area.suggestedLessonId
+                              ? `/courses/${encodeURIComponent(subject.id)}/stage/${encodeURIComponent(area.suggestedStageId)}?lesson=${encodeURIComponent(area.suggestedLessonId)}`
+                              : `/courses/${encodeURIComponent(subject.id)}/stage/${encodeURIComponent(area.suggestedStageId)}`
+                            : null
+                          const lessonLabel = area.suggestedLessonTitle
+                            ? cleanLessonTitle(area.suggestedLessonTitle)
+                            : ''
+
+                          return (
+                            <li
+                              key={`${area.topic}-${areaIdx}`}
+                              className="flex flex-col gap-2 rounded-xl bg-card/95 p-3.5 text-xs"
+                            >
+                              <div className="flex flex-wrap items-start justify-between gap-2">
+                                <h3 className="text-sm font-semibold text-foreground">
+                                  <InlineRichText text={area.topic} />
+                                </h3>
+                                {area.questionNumbers.length > 0 ? (
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {area.questionNumbers.map((num) => (
+                                      <Button
+                                        key={num}
+                                        type="button"
+                                        variant="outline"
+                                        size="xs"
+                                        className="bg-card tabular-nums"
+                                        onClick={() =>
+                                          scrollToQuestion(num - 1)
+                                        }
+                                      >
+                                        Câu {num}
+                                      </Button>
+                                    ))}
+                                  </div>
+                                ) : null}
+                              </div>
+
+                              {area.whyMistaken ? (
+                                <p className="leading-relaxed text-muted-foreground">
+                                  <span className="font-medium text-foreground">
+                                    Điểm còn thiếu / chưa chặt:{' '}
+                                  </span>
+                                  <InlineRichText text={area.whyMistaken} />
+                                </p>
+                              ) : null}
+
+                              {area.studyAction ? (
+                                <p className="leading-relaxed text-pillar-essay-fg">
+                                  <span className="font-semibold">
+                                    Cần bổ sung:{' '}
+                                  </span>
+                                  <InlineRichText text={area.studyAction} />
+                                </p>
+                              ) : null}
+
+                              {lessonHref ? (
+                                <div className="pt-1">
+                                  <Link
+                                    to={lessonHref}
+                                    className={cn(
+                                      buttonVariants({
+                                        variant: 'outline',
+                                        size: 'xs',
+                                      }),
+                                      'bg-card font-medium text-primary hover:text-primary',
+                                    )}
+                                  >
+                                    <BookOpenIcon
+                                      data-icon="inline-start"
+                                      aria-hidden="true"
+                                    />
+                                    {lessonLabel
+                                      ? `Ôn lại bài: ${lessonLabel}`
+                                      : 'Ôn lại chặng liên quan'}
+                                  </Link>
+                                </div>
+                              ) : null}
+                            </li>
+                          )
+                        })}
+                      </ul>
+                    </div>
+                  ) : (
+                    <>
+                      {weaknessError ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-card/90 px-3.5 py-2.5 text-xs text-destructive">
+                          <span className="flex items-center gap-1.5">
+                            <AlertTriangleIcon
+                              className="size-4 shrink-0"
+                              aria-hidden="true"
+                            />
+                            {weaknessError}
                           </span>
-                          <span className="leading-relaxed text-pillar-essay-fg">
-                            Góp ý: <InlineRichText text={item.feedback} />
-                          </span>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            className="bg-card"
+                            onClick={() => void runWeaknessAnalysis()}
+                          >
+                            Thử lại
+                          </Button>
                         </div>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="xs"
-                          className="shrink-0 bg-card"
-                          onClick={() =>
-                            scrollToQuestion(item.questionNumber - 1)
-                          }
-                        >
-                          Xem câu {item.questionNumber}
-                        </Button>
-                      </li>
-                    ))}
-                  </ul>
+                      ) : null}
+
+                      <ul className="flex flex-col gap-2.5">
+                        {needWorkItems.map((item) => (
+                          <li
+                            key={item.questionNumber}
+                            className="flex flex-col justify-between gap-2 rounded-xl bg-card/90 p-3.5 text-xs sm:flex-row sm:items-start"
+                          >
+                            <div className="flex min-w-0 flex-1 flex-col gap-1">
+                              <span className="font-semibold text-foreground">
+                                Câu {item.questionNumber}:{' '}
+                                <InlineRichText text={item.exercise.prompt} />
+                              </span>
+                              <span className="leading-relaxed text-pillar-essay-fg">
+                                Góp ý: <InlineRichText text={item.feedback} />
+                              </span>
+                            </div>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              className="shrink-0 bg-card"
+                              onClick={() =>
+                                scrollToQuestion(item.questionNumber - 1)
+                              }
+                            >
+                              Xem câu {item.questionNumber}
+                            </Button>
+                          </li>
+                        ))}
+                      </ul>
+                    </>
+                  )}
                 </div>
               )}
             </section>
@@ -474,17 +961,30 @@ export function EssayTakePage() {
                   </h2>
 
                   {submitted ? (
-                    ev.passed ? (
-                      <CheckCircle2Icon
-                        className="mt-0.5 size-5 shrink-0 text-pillar-roadmap-fg"
-                        aria-label="Đạt yêu cầu"
-                      />
-                    ) : (
-                      <XCircleIcon
-                        className="mt-0.5 size-5 shrink-0 text-destructive"
-                        aria-label="Cần bổ sung ý"
-                      />
-                    )
+                    <div className="flex shrink-0 items-center gap-2">
+                      <Badge
+                        variant="secondary"
+                        className={cn(
+                          'tabular-nums',
+                          ev.passed
+                            ? 'bg-pillar-roadmap-bg text-pillar-roadmap-fg'
+                            : 'bg-destructive/15 text-destructive',
+                        )}
+                      >
+                        {ev.scorePercent}%
+                      </Badge>
+                      {ev.passed ? (
+                        <CheckCircle2Icon
+                          className="size-5 text-pillar-roadmap-fg"
+                          aria-label="Đạt yêu cầu"
+                        />
+                      ) : (
+                        <XCircleIcon
+                          className="size-5 text-destructive"
+                          aria-label="Cần bổ sung ý"
+                        />
+                      )}
+                    </div>
                   ) : null}
                 </div>
 
@@ -504,7 +1004,7 @@ export function EssayTakePage() {
                   <Textarea
                     id={`essay-input-${ex.id}`}
                     rows={5}
-                    disabled={submitted}
+                    disabled={submitted || isGrading}
                     value={ev.draft}
                     placeholder="Trình bày câu trả lời rõ 3 phần: Mở bài, Thân bài (kèm ví dụ), Kết luận…"
                     className="bg-background text-sm"
@@ -524,7 +1024,7 @@ export function EssayTakePage() {
                       <li key={point} className="flex items-start gap-2.5">
                         <Checkbox
                           id={`essay-${ex.id}-rubric-${pIdx}`}
-                          disabled={submitted}
+                          disabled={submitted || isGrading}
                           checked={Boolean(checked[pIdx])}
                           className="mt-0.5"
                           onCheckedChange={(val) =>
@@ -549,17 +1049,43 @@ export function EssayTakePage() {
                 </div>
 
                 {submitted ? (
-                  <p
+                  <div
                     className={cn(
-                      'rounded-xl px-4 py-3 text-xs leading-relaxed',
+                      'flex flex-col gap-2 rounded-xl px-4 py-3 text-xs leading-relaxed',
                       ev.passed
                         ? 'bg-pillar-roadmap-bg/45 text-pillar-roadmap-fg'
                         : 'bg-destructive/10 text-destructive',
                     )}
                   >
-                    <span className="font-semibold">Nhận xét AI: </span>
-                    <InlineRichText text={ev.feedback} />
-                  </p>
+                    <p>
+                      <span className="font-semibold">Nhận xét AI: </span>
+                      <InlineRichText text={ev.feedback} />
+                    </p>
+                    {ev.missingPoints.length > 0 ? (
+                      <div className="flex flex-col gap-1">
+                        <span className="font-semibold">Ý còn thiếu:</span>
+                        <ul className="flex list-disc flex-col gap-0.5 pl-4">
+                          {ev.missingPoints.map((pt, mIdx) => (
+                            <li key={`${pt}-${mIdx}`}>
+                              <InlineRichText text={pt} />
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : null}
+                    {ev.suggestedImprovements.length > 0 ? (
+                      <div className="flex flex-col gap-1 text-foreground">
+                        <span className="font-semibold">Gợi ý cải thiện:</span>
+                        <ul className="flex list-disc flex-col gap-0.5 pl-4">
+                          {ev.suggestedImprovements.map((tip, sIdx) => (
+                            <li key={`${tip}-${sIdx}`}>
+                              <InlineRichText text={tip} />
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : null}
+                  </div>
                 ) : null}
               </article>
             )
@@ -635,7 +1161,7 @@ export function EssayTakePage() {
                     className="size-3 rounded-sm bg-destructive"
                     aria-hidden="true"
                   />
-                  Cần bổ sung ({needWorkItems.length})
+                  Chưa đạt ({exercises.length - passedCount})
                 </span>
               </>
             ) : (
@@ -664,11 +1190,12 @@ export function EssayTakePage() {
             <Button
               type="button"
               size="lg"
-              disabled={writtenCount === 0}
+              disabled={writtenCount === 0 || isGrading}
               className="auth-pressable h-11 w-full font-medium"
               onClick={() => setConfirmSubmitOpen(true)}
             >
-              Nộp bài &amp; AI nhận xét
+              {isGrading ? <Spinner data-icon="inline-start" /> : null}
+              {isGrading ? 'AI đang chấm bài…' : 'Nộp bài & AI chấm điểm'}
             </Button>
           ) : (
             <div className="flex flex-col gap-2">
@@ -704,13 +1231,13 @@ export function EssayTakePage() {
             <AlertDialogDescription className="tabular-nums">
               Bạn đã viết {writtenCount}/{exercises.length} câu tự luận.
               {unwrittenCount > 0
-                ? ` Hiện vẫn còn ${unwrittenCount} câu chưa viết bài (các câu bỏ trống sẽ tính là chưa đạt).`
-                : ' Tất cả câu đều đã có bài viết. Bạn có chắc chắn muốn nộp bài để AI nhận xét ngay không?'}
+                ? ` Hiện vẫn còn ${unwrittenCount} câu chưa viết bài (các câu bỏ trống sẽ tính 0%).`
+                : ' Tất cả câu đều đã có bài viết. Bạn có chắc chắn muốn nộp bài để AI chấm điểm và phân tích kiến thức yếu ngay không?'}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Quay lại kiểm tra</AlertDialogCancel>
-            <AlertDialogAction onClick={handleConfirmSubmit}>
+            <AlertDialogAction onClick={() => void handleConfirmSubmit()}>
               Xác nhận nộp bài
             </AlertDialogAction>
           </AlertDialogFooter>

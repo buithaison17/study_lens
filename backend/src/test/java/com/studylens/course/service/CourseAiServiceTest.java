@@ -14,6 +14,7 @@ import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.studylens.common.config.AppProperties;
+import com.studylens.course.dto.CourseAiDtos.AnalyzeEssayWeaknessRequest;
 import com.studylens.course.dto.CourseAiDtos.AnalyzeQuizWeaknessRequest;
 import com.studylens.course.dto.CourseAiDtos.AskTutorRequest;
 import com.studylens.course.dto.CourseAiDtos.AskTutorResponse;
@@ -27,6 +28,7 @@ import com.studylens.course.dto.CourseAiDtos.GeneratedEssayExercise;
 import com.studylens.course.dto.CourseAiDtos.GeneratedQuizQuestion;
 import com.studylens.course.dto.CourseAiDtos.MissedQuizQuestion;
 import com.studylens.course.dto.CourseAiDtos.RoadmapProgressEvent;
+import com.studylens.course.dto.CourseAiDtos.WeakEssayItem;
 import com.studylens.course.exception.CourseErrorCode;
 import com.studylens.course.exception.CourseException;
 import com.studylens.course.model.CompletedQuizRecord;
@@ -688,6 +690,126 @@ class CourseAiServiceTest {
                     assertThat(ce.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
                 });
         verify(openAiClient, never()).generateStructuredJson(anyString(), anyString(), anyString(), anyMap());
+    }
+
+    @Test
+    void generateQuizBatchesLargeQuestionCountsUpTo40WithoutDuplicates() {
+        when(courseService.findOwnedCourse("u-1", "c-1")).thenReturn(sampleCourse);
+        java.util.concurrent.atomic.AtomicInteger batchNo = new java.util.concurrent.atomic.AtomicInteger(0);
+        when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("QuizQuestionSet"), anyMap()))
+                .thenAnswer(inv -> {
+                    int b = batchNo.incrementAndGet();
+                    StringBuilder sb = new StringBuilder("{\"questions\":[");
+                    for (int i = 1; i <= 10; i++) {
+                        if (i > 1) sb.append(',');
+                        sb.append("{\"prompt\":\"Câu batch ").append(b).append('.').append(i)
+                                .append("?\",\"options\":[\"A\",\"B\",\"C\",\"D\"],\"correctIndex\":0,\"explanation\":\"ok\"}");
+                    }
+                    sb.append("]}");
+                    return sb.toString();
+                });
+
+        List<GeneratedQuizQuestion> quiz = aiService.generateQuiz(
+                "u-1", "c-1", new GenerateQuizRequest(null, "Cung cầu", null, null, 30, "medium", false));
+
+        assertThat(quiz).hasSize(30);
+        verify(openAiClient, times(3)).generateStructuredJson(anyString(), anyString(), eq("QuizQuestionSet"), anyMap());
+    }
+
+    @Test
+    void generateEssaySetReusesBankCreatesDraftAttemptAndAttachesAttemptId() {
+        EssayBankService essayBank = org.mockito.Mockito.mock(EssayBankService.class);
+        CourseAiService serviceWithEssayBank = new CourseAiService(
+                courseService, courseRepository, openAiClient, new ObjectMapper(), new DocumentChunker(), null, essayBank);
+
+        StageLesson lesson = new StageLesson(
+                "les-1", "Độ co giãn cầu", 25, LessonMastery.UNRATED,
+                List.of(new StageLesson.LessonSection("s1", "Ed", List.of("Ed = %dQ / %dP"), List.of(), List.of(), List.of(), List.of())),
+                List.of(), List.of());
+        sampleCourse.setStages(List.of(new StudyStage("stg-1", "Cung cầu", false, "Tóm tắt", 40, List.of(), List.of(lesson))));
+
+        List<GeneratedEssayExercise> reused = List.of(
+                new GeneratedEssayExercise("e_bank_1", "Cung cầu", "Đề ngân hàng 1", "3 phần", List.of("Ý 1")));
+        when(courseService.findOwnedCourse("u-1", "c-1")).thenReturn(sampleCourse);
+        when(essayBank.findRelevantExercises(
+                eq("u-1"), eq(sampleCourse), eq("Cung cầu"), eq("Độ co giãn cầu"), anyString(), eq("analysis"), eq(1)))
+                .thenReturn(reused);
+        when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("EssayExerciseSet"), anyMap()))
+                .thenReturn("""
+                        {
+                          "exercises": [
+                            {
+                              "topicTitle": "Độ co giãn cầu",
+                              "prompt": "Đề AI mới 1",
+                              "structureHint": "3 phần",
+                              "rubricPoints": ["Nêu công thức", "Cho ví dụ"]
+                            },
+                            {
+                              "topicTitle": "Độ co giãn cầu",
+                              "prompt": "Đề AI mới 2",
+                              "structureHint": "3 phần",
+                              "rubricPoints": ["Phân tích doanh thu"]
+                            }
+                          ]
+                        }
+                        """);
+        when(essayBank.createDraftAttempt(
+                eq("u-1"), eq(sampleCourse), eq("stg-1"), eq("Cung cầu"), eq("les-1"), eq("Độ co giãn cầu"), eq("analysis"), anyList()))
+                .thenReturn("essay_draft_1");
+
+        List<GeneratedEssayExercise> result = serviceWithEssayBank.generateEssaySet(
+                "u-1", "c-1", new GenerateEssaySetRequest("stg-1", "Cung cầu", "les-1", "Độ co giãn cầu", 3, "analysis", true));
+
+        assertThat(result).hasSize(3);
+        assertThat(result.get(0).attemptId()).isEqualTo("essay_draft_1");
+        assertThat(result).extracting(GeneratedEssayExercise::prompt)
+                .containsExactly("Đề ngân hàng 1", "Đề AI mới 1", "Đề AI mới 2");
+        verify(essayBank).saveGeneratedExercises(
+                eq("u-1"), eq(sampleCourse), eq("Cung cầu"), eq("Độ co giãn cầu"), eq("analysis"), anyList());
+    }
+
+    @Test
+    void analyzeEssayWeaknessesSanitizesRoadmapLinksAndPersistsToEssayAttempt() {
+        EssayBankService essayBank = org.mockito.Mockito.mock(EssayBankService.class);
+        CourseAiService serviceWithEssayBank = new CourseAiService(
+                courseService, courseRepository, openAiClient, new ObjectMapper(), new DocumentChunker(), null, essayBank);
+
+        StageLesson lesson = new StageLesson("les-1", "Độ co giãn cầu", 20, LessonMastery.UNRATED, List.of(), List.of(), List.of());
+        sampleCourse.setStages(List.of(new StudyStage("stg-1", "Cung cầu", false, "Tóm tắt", 40, List.of(), List.of(lesson))));
+
+        when(courseService.findOwnedCourse("u-1", "c-1")).thenReturn(sampleCourse);
+        when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("QuizWeaknessAnalysis"), anyMap()))
+                .thenReturn("""
+                        {
+                          "summary": "Bài tự luận còn thiếu ví dụ minh họa cho độ co giãn.",
+                          "weakAreas": [
+                            {
+                              "topic": "Ứng dụng độ co giãn vào doanh thu",
+                              "whyMistaken": "Chưa chỉ rõ điều kiện |Ed| > 1 và |Ed| < 1.",
+                              "studyAction": "Ôn lại công thức liên hệ giữa Ed và TR.",
+                              "questionNumbers": [1, 99],
+                              "suggestedStageId": "stg-1",
+                              "suggestedLessonId": "les-1",
+                              "suggestedLessonTitle": "Độ co giãn cầu"
+                            }
+                          ]
+                        }
+                        """);
+
+        CompletedQuizRecord.QuizWeaknessAnalysis analysis = serviceWithEssayBank.analyzeEssayWeaknesses(
+                "u-1",
+                "c-1",
+                new AnalyzeEssayWeaknessRequest(
+                        "essay-att-1",
+                        "Cung cầu",
+                        "Độ co giãn cầu",
+                        List.of(new WeakEssayItem(1, "Phân tích Ed và TR", "Bài làm ngắn", 40, "Thiếu điều kiện", List.of("Nêu |Ed| > 1")))));
+
+        assertThat(analysis.summary()).contains("độ co giãn");
+        assertThat(analysis.weakAreas()).hasSize(1);
+        assertThat(analysis.weakAreas().get(0).questionNumbers()).containsExactly(1);
+        assertThat(analysis.weakAreas().get(0).suggestedLessonId()).isEqualTo("les-1");
+        verify(essayBank).saveWeaknessAnalysis(eq("u-1"), eq("c-1"), eq("essay-att-1"), eq(analysis));
     }
 
     @Test

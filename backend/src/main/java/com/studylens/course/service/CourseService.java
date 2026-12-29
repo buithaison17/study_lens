@@ -2,6 +2,7 @@ package com.studylens.course.service;
 
 import com.studylens.category.model.Category;
 import com.studylens.category.service.CategoryService;
+import com.studylens.course.dto.CourseDtos.AttemptPageResponse;
 import com.studylens.course.dto.CourseDtos.CourseResponse;
 import com.studylens.course.dto.CourseDtos.CreateCourseRequest;
 import com.studylens.course.dto.CourseDtos.PublicCourseResponse;
@@ -16,12 +17,14 @@ import com.studylens.course.exception.CourseException;
 import com.studylens.course.model.CompletedEssayRecord;
 import com.studylens.course.model.CompletedQuizRecord;
 import com.studylens.course.model.Course;
+import com.studylens.course.model.EssayAttempt;
 import com.studylens.course.model.LessonMastery;
 import com.studylens.course.model.QuizAttempt;
 import com.studylens.course.model.StageLesson;
 import com.studylens.course.model.StudyActivityLog;
 import com.studylens.course.model.StudyStage;
 import com.studylens.course.repository.CourseRepository;
+import com.studylens.course.repository.EssayAttemptRepository;
 import com.studylens.course.repository.QuizAttemptRepository;
 import com.studylens.course.repository.StudyActivityRepository;
 import java.time.Instant;
@@ -45,6 +48,7 @@ public class CourseService {
     private final CourseDocumentService documentService;
     private final CategoryService categoryService;
     private final QuizAttemptRepository quizAttemptRepository;
+    private final EssayAttemptRepository essayAttemptRepository;
 
     @Autowired
     public CourseService(
@@ -52,12 +56,23 @@ public class CourseService {
             StudyActivityRepository activityRepository,
             CourseDocumentService documentService,
             CategoryService categoryService,
-            QuizAttemptRepository quizAttemptRepository) {
+            QuizAttemptRepository quizAttemptRepository,
+            EssayAttemptRepository essayAttemptRepository) {
         this.courseRepository = courseRepository;
         this.activityRepository = activityRepository;
         this.documentService = documentService;
         this.categoryService = categoryService;
         this.quizAttemptRepository = quizAttemptRepository;
+        this.essayAttemptRepository = essayAttemptRepository;
+    }
+
+    public CourseService(
+            CourseRepository courseRepository,
+            StudyActivityRepository activityRepository,
+            CourseDocumentService documentService,
+            CategoryService categoryService,
+            QuizAttemptRepository quizAttemptRepository) {
+        this(courseRepository, activityRepository, documentService, categoryService, quizAttemptRepository, null);
     }
 
     public CourseService(
@@ -65,7 +80,7 @@ public class CourseService {
             StudyActivityRepository activityRepository,
             CourseDocumentService documentService,
             CategoryService categoryService) {
-        this(courseRepository, activityRepository, documentService, categoryService, null);
+        this(courseRepository, activityRepository, documentService, categoryService, null, null);
     }
 
     public StudyWorkspaceResponse getWorkspace(String userId) {
@@ -81,8 +96,22 @@ public class CourseService {
                 }
             }
         }
+        Map<String, List<CompletedEssayRecord>> essayAttemptsByCourse = new LinkedHashMap<>();
+        if (essayAttemptRepository != null) {
+            List<EssayAttempt> allEssayAttempts = essayAttemptRepository
+                    .findAllByUserIdAndDeletedAtIsNullOrderByCompletedAtDesc(userId);
+            if (allEssayAttempts != null) {
+                for (EssayAttempt attempt : allEssayAttempts) {
+                    essayAttemptsByCourse.computeIfAbsent(attempt.getCourseId(), k -> new ArrayList<>())
+                            .add(attempt.toCompletedEssayRecord());
+                }
+            }
+        }
         List<CourseResponse> subjects = courses.stream()
-                .map(c -> CourseResponse.from(c, mergeQuizHistory(attemptsByCourse.get(c.getId()), c.getQuizHistory(), null)))
+                .map(c -> CourseResponse.from(
+                        c,
+                        mergeQuizHistory(attemptsByCourse.get(c.getId()), c.getQuizHistory(), null),
+                        mergeEssayHistory(essayAttemptsByCourse.get(c.getId()), c.getEssayHistory(), null)))
                 .toList();
         List<String> activeDates = activityRepository.findByUserIdAndDeletedAtIsNull(userId)
                 .map(StudyActivityLog::getActiveDates)
@@ -239,6 +268,16 @@ public class CourseService {
                 quizAttemptRepository.saveAll(attempts);
             }
         }
+        if (essayAttemptRepository != null) {
+            List<EssayAttempt> essayAttempts = essayAttemptRepository
+                    .findAllByUserIdAndCourseIdAndDeletedAtIsNullOrderByCompletedAtDesc(userId, courseId);
+            if (essayAttempts != null && !essayAttempts.isEmpty()) {
+                for (EssayAttempt attempt : essayAttempts) {
+                    attempt.setDeletedAt(now);
+                }
+                essayAttemptRepository.saveAll(essayAttempts);
+            }
+        }
     }
 
     public CourseResponse updateStage(String userId, String courseId, String stageId, UpdateStageRequest request) {
@@ -379,10 +418,53 @@ public class CourseService {
         course.setQuizSessions(course.getQuizSessions() + 1);
         Course saved = courseRepository.save(course);
         recordTodayActivity(userId);
-        return toHydratedCourseResponse(userId, saved, persisted.toCompletedQuizRecord());
+        return toHydratedCourseResponse(userId, saved, persisted.toCompletedQuizRecord(), null);
+    }
+
+    public AttemptPageResponse<CompletedQuizRecord> listQuizAttempts(
+            String userId, String courseId, int page, int size) {
+        Course course = findOwnedCourse(userId, courseId);
+        List<CompletedQuizRecord> all = loadHydratedQuizHistory(userId, course, null);
+        return slicePage(all, page, size);
+    }
+
+    public AttemptPageResponse<CompletedEssayRecord> listEssayAttempts(
+            String userId, String courseId, int page, int size) {
+        Course course = findOwnedCourse(userId, courseId);
+        List<CompletedEssayRecord> all = loadHydratedEssayHistory(userId, course, null);
+        return slicePage(all, page, size);
+    }
+
+    private static <T> AttemptPageResponse<T> slicePage(List<T> all, int page, int size) {
+        int safePage = Math.max(0, page);
+        int safeSize = Math.max(1, Math.min(size, 50));
+        long total = all.size();
+        int from = safePage * safeSize;
+        if (from >= all.size()) {
+            return new AttemptPageResponse<>(List.of(), total, safePage, safeSize, false);
+        }
+        int to = Math.min(from + safeSize, all.size());
+        return new AttemptPageResponse<>(all.subList(from, to), total, safePage, safeSize, to < all.size());
     }
 
     private CourseResponse toHydratedCourseResponse(
+            String userId,
+            Course course,
+            CompletedQuizRecord justCreatedQuiz) {
+        return toHydratedCourseResponse(userId, course, justCreatedQuiz, null);
+    }
+
+    private CourseResponse toHydratedCourseResponse(
+            String userId,
+            Course course,
+            CompletedQuizRecord justCreatedQuiz,
+            CompletedEssayRecord justCreatedEssay) {
+        List<CompletedQuizRecord> quizHistory = loadHydratedQuizHistory(userId, course, justCreatedQuiz);
+        List<CompletedEssayRecord> essayHistory = loadHydratedEssayHistory(userId, course, justCreatedEssay);
+        return CourseResponse.from(course, quizHistory, essayHistory);
+    }
+
+    private List<CompletedQuizRecord> loadHydratedQuizHistory(
             String userId,
             Course course,
             CompletedQuizRecord justCreated) {
@@ -394,7 +476,22 @@ public class CourseService {
                 dbAttempts = found.stream().map(QuizAttempt::toCompletedQuizRecord).toList();
             }
         }
-        return CourseResponse.from(course, mergeQuizHistory(dbAttempts, course.getQuizHistory(), justCreated));
+        return mergeQuizHistory(dbAttempts, course.getQuizHistory(), justCreated);
+    }
+
+    private List<CompletedEssayRecord> loadHydratedEssayHistory(
+            String userId,
+            Course course,
+            CompletedEssayRecord justCreated) {
+        List<CompletedEssayRecord> dbAttempts = List.of();
+        if (essayAttemptRepository != null && course.getId() != null) {
+            List<EssayAttempt> found = essayAttemptRepository
+                    .findAllByUserIdAndCourseIdAndDeletedAtIsNullOrderByCompletedAtDesc(userId, course.getId());
+            if (found != null) {
+                dbAttempts = found.stream().map(EssayAttempt::toCompletedEssayRecord).toList();
+            }
+        }
+        return mergeEssayHistory(dbAttempts, course.getEssayHistory(), justCreated);
     }
 
     private static List<CompletedQuizRecord> mergeQuizHistory(
@@ -421,29 +518,98 @@ public class CourseService {
         return new ArrayList<>(merged.values());
     }
 
+    private static List<CompletedEssayRecord> mergeEssayHistory(
+            List<CompletedEssayRecord> dbAttempts,
+            List<CompletedEssayRecord> legacyEmbedded,
+            CompletedEssayRecord justCreated) {
+        Map<String, CompletedEssayRecord> merged = new LinkedHashMap<>();
+        if (dbAttempts != null) {
+            for (CompletedEssayRecord rec : dbAttempts) {
+                if (rec != null && rec.id() != null) merged.putIfAbsent(rec.id(), rec);
+            }
+        }
+        if (justCreated != null && justCreated.id() != null && !merged.containsKey(justCreated.id())) {
+            Map<String, CompletedEssayRecord> withNewFirst = new LinkedHashMap<>();
+            withNewFirst.put(justCreated.id(), justCreated);
+            withNewFirst.putAll(merged);
+            merged = withNewFirst;
+        }
+        if (legacyEmbedded != null) {
+            for (CompletedEssayRecord rec : legacyEmbedded) {
+                if (rec != null && rec.id() != null) merged.putIfAbsent(rec.id(), rec);
+            }
+        }
+        return new ArrayList<>(merged.values());
+    }
+
     public CourseResponse recordEssayAttempt(String userId, String courseId, RecordEssayAttemptRequest request) {
         Course course = findOwnedCourse(userId, courseId);
-        CompletedEssayRecord record = new CompletedEssayRecord(
-                newId("essay"),
-                request.stageTitle().trim(),
-                request.style().trim(),
-                request.prompt(),
-                request.draft() != null ? request.draft() : "",
-                request.rubricPoints() != null ? request.rubricPoints() : List.of(),
-                request.checkedCount(),
-                request.aiFeedback() != null ? request.aiFeedback() : "",
-                request.passedCount(),
-                request.totalQuestions(),
-                request.items(),
-                Instant.now());
+        Instant now = Instant.now();
 
-        if (course.getEssayHistory() == null) course.setEssayHistory(new ArrayList<>());
-        course.getEssayHistory().add(0, record);
+        List<CompletedEssayRecord.CompletedEssayItem> resolvedItems =
+                (request.items() != null && !request.items().isEmpty())
+                        ? new ArrayList<>(request.items())
+                        : List.of(new CompletedEssayRecord.CompletedEssayItem(
+                                request.prompt(),
+                                "",
+                                request.draft() != null ? request.draft() : "",
+                                request.rubricPoints() != null ? request.rubricPoints() : List.of(),
+                                List.of(),
+                                request.passedCount() != null && request.passedCount() > 0,
+                                request.aiFeedback() != null ? request.aiFeedback() : ""));
+
+        int total = request.totalQuestions() != null ? request.totalQuestions() : resolvedItems.size();
+        int passed = request.passedCount() != null
+                ? request.passedCount()
+                : (int) resolvedItems.stream().filter(CompletedEssayRecord.CompletedEssayItem::passed).count();
+
+        EssayAttempt target = null;
+        String requestedAttemptId = trimOrNull(request.attemptId());
+        if (requestedAttemptId != null && essayAttemptRepository != null) {
+            EssayAttempt existing = essayAttemptRepository
+                    .findByIdAndUserIdAndCourseIdAndDeletedAtIsNull(requestedAttemptId, userId, courseId)
+                    .orElse(null);
+            if (existing != null && !existing.isSubmitted()) {
+                existing.setPassedCount(passed);
+                existing.setTotalQuestions(total);
+                existing.setItems(new ArrayList<>(resolvedItems));
+                existing.setSubmitted(true);
+                existing.setCompletedAt(now);
+                target = existing;
+            }
+        }
+
+        if (target == null) {
+            target = new EssayAttempt(
+                    userId,
+                    courseId,
+                    trimOrNull(request.stageId()),
+                    request.stageTitle().trim(),
+                    trimOrNull(request.lessonId()),
+                    trimOrNull(request.lessonTitle()),
+                    request.style().trim(),
+                    passed,
+                    total,
+                    now,
+                    resolvedItems);
+            target.setSubmitted(true);
+        }
+
+        EssayAttempt persisted = target;
+        if (essayAttemptRepository != null) {
+            EssayAttempt savedAttempt = essayAttemptRepository.save(target);
+            if (savedAttempt != null) {
+                persisted = savedAttempt;
+            }
+        }
+        if (persisted.getId() == null || persisted.getId().isBlank()) {
+            persisted.setId(newId("essay"));
+        }
+
         course.setEssaySessions(course.getEssaySessions() + 1);
-
         Course saved = courseRepository.save(course);
         recordTodayActivity(userId);
-        return CourseResponse.from(saved);
+        return toHydratedCourseResponse(userId, saved, null, persisted.toCompletedEssayRecord());
     }
 
     public Course findOwnedCourse(String userId, String courseId) {

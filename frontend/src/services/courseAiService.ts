@@ -46,6 +46,16 @@ export interface GeneratedEssayExercise {
   prompt: string
   structureHint: string
   rubricPoints: string[]
+  attemptId?: string
+}
+
+export interface WeakEssayItemInput {
+  questionNumber: number
+  prompt: string
+  draft: string
+  scorePercent: number
+  aiFeedback: string
+  missingPoints: string[]
 }
 
 export interface EvaluateEssayResult {
@@ -160,16 +170,29 @@ export const courseAiService = {
           // Ignore malformed intermediate progress frames
         }
       } else if (eventName === 'complete') {
-        finalResult = JSON.parse(rawData) as {
-          course: StudySubject
-          summary: string
+        try {
+          finalResult = JSON.parse(rawData) as {
+            course: StudySubject
+            summary: string
+          }
+        } catch {
+          throw new ApiClientError(
+            502,
+            'AI_UPSTREAM_ERROR',
+            'Dữ liệu lộ trình trả về bị ngắt quãng. Vui lòng thử lại.',
+          )
         }
       } else if (eventName === 'error') {
-        const err = JSON.parse(rawData) as BackendApiErrorPayload
+        let err: BackendApiErrorPayload | null = null
+        try {
+          err = JSON.parse(rawData) as BackendApiErrorPayload
+        } catch {
+          err = null
+        }
         throw new ApiClientError(
           502,
-          err.code || 'AI_UPSTREAM_ERROR',
-          err.message || 'Không thể tạo lộ trình bằng AI lúc này.',
+          err?.code || 'AI_UPSTREAM_ERROR',
+          err?.message || 'Không thể tạo lộ trình bằng AI lúc này.',
         )
       }
     }
@@ -178,6 +201,8 @@ export const courseAiService = {
       const { value, done } = await reader.read()
       if (value) {
         buffer += decoder.decode(value, { stream: !done })
+      } else if (done) {
+        buffer += decoder.decode()
       }
       const frames = buffer.split(/\r?\n\r?\n/)
       buffer = frames.pop() ?? ''
@@ -252,16 +277,41 @@ export const courseAiService = {
     courseId: string
     stageId?: string
     stageTitle: string
+    lessonId?: string
+    lessonTitle?: string
     count: number
     style: EssayPromptStyle
+    reuseQuestionBank?: boolean
   }): Promise<GeneratedEssayExercise[]> {
     const { data } = await apiClient.post<GeneratedEssayExercise[]>(
       `/api/v1/courses/${encodeURIComponent(input.courseId)}/ai/essays`,
       {
         stageId: input.stageId,
         stageTitle: input.stageTitle,
+        lessonId: input.lessonId,
+        lessonTitle: input.lessonTitle,
         count: input.count,
         style: input.style,
+        reuseQuestionBank: input.reuseQuestionBank ?? true,
+      },
+    )
+    return data
+  },
+
+  async analyzeEssayWeaknesses(input: {
+    courseId: string
+    attemptId?: string
+    stageTitle: string
+    lessonTitle?: string
+    weakItems: WeakEssayItemInput[]
+  }): Promise<QuizWeaknessAnalysis> {
+    const { data } = await apiClient.post<QuizWeaknessAnalysis>(
+      `/api/v1/courses/${encodeURIComponent(input.courseId)}/ai/essays/analyze`,
+      {
+        attemptId: input.attemptId,
+        stageTitle: input.stageTitle,
+        lessonTitle: input.lessonTitle,
+        weakItems: input.weakItems,
       },
     )
     return data

@@ -33,7 +33,7 @@ public final class CourseAiDtos {
             String lessonId,
             String lessonTitle,
             @Min(value = 3, message = "Số câu hỏi tối thiểu là 3.")
-            @Max(value = 15, message = "Số câu hỏi tối đa là 15.")
+            @Max(value = 40, message = "Số câu hỏi tối đa là 40.")
             int count,
             @NotBlank(message = "Độ khó không được để trống.") String difficulty,
             Boolean reuseQuestionBank) {
@@ -80,17 +80,52 @@ public final class CourseAiDtos {
     public record GenerateEssaySetRequest(
             String stageId,
             @NotBlank(message = "Tên chặng không được để trống.") String stageTitle,
+            String lessonId,
+            String lessonTitle,
             @Min(value = 1, message = "Số bài tự luận tối thiểu là 1.")
             @Max(value = 6, message = "Số bài tự luận tối đa là 6.")
             int count,
-            @NotBlank(message = "Phong cách đề không được để trống.") String style) {}
+            @NotBlank(message = "Phong cách đề không được để trống.") String style,
+            Boolean reuseQuestionBank) {
+
+        public GenerateEssaySetRequest(String stageId, String stageTitle, int count, String style) {
+            this(stageId, stageTitle, null, null, count, style, true);
+        }
+    }
 
     public record GeneratedEssayExercise(
             String id,
             String topicTitle,
             String prompt,
             String structureHint,
-            List<String> rubricPoints) {}
+            List<String> rubricPoints,
+            String attemptId) {
+
+        public GeneratedEssayExercise(
+                String id,
+                String topicTitle,
+                String prompt,
+                String structureHint,
+                List<String> rubricPoints) {
+            this(id, topicTitle, prompt, structureHint, rubricPoints, null);
+        }
+    }
+
+    public record WeakEssayItem(
+            @Min(1) int questionNumber,
+            @NotBlank @Size(max = 2000) String prompt,
+            @Size(max = 20000) String draft,
+            @Min(0) @Max(100) int scorePercent,
+            @Size(max = 2000) String aiFeedback,
+            List<String> missingPoints) {}
+
+    public record AnalyzeEssayWeaknessRequest(
+            String attemptId,
+            @NotBlank(message = "Tên chặng không được để trống.") String stageTitle,
+            String lessonTitle,
+            @NotEmpty(message = "Cần ít nhất 1 câu tự luận chưa đạt để phân tích.")
+            @Size(max = 10)
+            List<@Valid WeakEssayItem> weakItems) {}
 
     public record EvaluateEssayRequest(
             @NotBlank(message = "Đề bài không được để trống.") String prompt,

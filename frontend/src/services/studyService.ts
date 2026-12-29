@@ -115,11 +115,17 @@ export interface CompletedEssayItem {
   checkedIndices: number[]
   passed: boolean
   aiFeedback: string
+  scorePercent?: number | null
+  missingPoints?: string[]
+  suggestedImprovements?: string[]
 }
 
 export interface CompletedEssayRecord {
   id: string
   stageTitle: string
+  stageId?: string
+  lessonId?: string
+  lessonTitle?: string
   style: 'analysis' | 'compare' | 'case'
   prompt: string
   draft: string
@@ -130,6 +136,16 @@ export interface CompletedEssayRecord {
   totalQuestions?: number
   items?: CompletedEssayItem[]
   completedAt: string
+  submitted?: boolean
+  weaknessAnalysis?: QuizWeaknessAnalysis | null
+}
+
+export interface AttemptPageResponse<T> {
+  items: T[]
+  total: number
+  page: number
+  size: number
+  hasMore: boolean
 }
 
 export interface StudySubject {
@@ -474,6 +490,19 @@ export const studyService = {
     )
   },
 
+  async listQuizAttempts(
+    courseId: string,
+    page = 0,
+    size = 10,
+  ): Promise<AttemptPageResponse<CompletedQuizRecord>> {
+    const { data } = await apiClient.get<
+      AttemptPageResponse<CompletedQuizRecord>
+    >(`/api/v1/courses/${encodeURIComponent(courseId)}/quiz-attempts`, {
+      params: { page, size },
+    })
+    return data
+  },
+
   async saveQuizAttempt(
     courseId: string,
     input: {
@@ -495,10 +524,27 @@ export const studyService = {
     return data
   },
 
+  async listEssayAttempts(
+    courseId: string,
+    page = 0,
+    size = 10,
+  ): Promise<AttemptPageResponse<CompletedEssayRecord>> {
+    const { data } = await apiClient.get<
+      AttemptPageResponse<CompletedEssayRecord>
+    >(`/api/v1/courses/${encodeURIComponent(courseId)}/essay-attempts`, {
+      params: { page, size },
+    })
+    return data
+  },
+
   async saveEssayAttempt(
     courseId: string,
     input: {
+      attemptId?: string
+      stageId?: string
       stageTitle: string
+      lessonId?: string
+      lessonTitle?: string
       style: 'analysis' | 'compare' | 'case'
       prompt: string
       draft: string

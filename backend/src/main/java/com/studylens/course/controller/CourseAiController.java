@@ -2,6 +2,7 @@ package com.studylens.course.controller;
 
 import com.studylens.common.dto.ApiErrorResponse;
 import com.studylens.common.security.AuthPrincipal;
+import com.studylens.course.dto.CourseAiDtos.AnalyzeEssayWeaknessRequest;
 import com.studylens.course.dto.CourseAiDtos.AnalyzeQuizWeaknessRequest;
 import com.studylens.course.dto.CourseAiDtos.AskTutorRequest;
 import com.studylens.course.dto.CourseAiDtos.AskTutorResponse;
@@ -22,6 +23,11 @@ import java.io.IOException;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
@@ -39,6 +45,15 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 public class CourseAiController {
 
     private static final Logger log = LoggerFactory.getLogger(CourseAiController.class);
+    private static final long ROADMAP_SSE_TIMEOUT_MS = 600_000L;
+    private static final long SSE_HEARTBEAT_INTERVAL_SECONDS = 10L;
+
+    private static final ScheduledExecutorService HEARTBEAT_SCHEDULER =
+            Executors.newSingleThreadScheduledExecutor(runnable -> {
+                Thread t = new Thread(runnable, "studylens-sse-heartbeat");
+                t.setDaemon(true);
+                return t;
+            });
 
     private final CourseAiService courseAiService;
 
@@ -54,17 +69,19 @@ public class CourseAiController {
         return ResponseEntity.ok(courseAiService.generateRoadmap(principal.id(), courseId, request));
     }
 
-    @PostMapping(value = "/roadmap/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    @PostMapping(value = "/roadmap/stream", produces = "text/event-stream;charset=UTF-8")
     public SseEmitter generateRoadmapStream(
             @AuthenticationPrincipal AuthPrincipal principal,
             @PathVariable String courseId,
             @Valid @RequestBody(required = false) GenerateRoadmapRequest request,
             HttpServletResponse response) {
+        response.setCharacterEncoding("UTF-8");
         response.setHeader("X-Accel-Buffering", "no");
         response.setHeader("Cache-Control", "no-cache");
 
-        SseEmitter emitter = new SseEmitter(300_000L);
-        emitter.onTimeout(emitter::complete);
+        SseEmitter emitter = new SseEmitter(ROADMAP_SSE_TIMEOUT_MS);
+        SseChannel channel = new SseChannel(emitter);
+        channel.startHeartbeat();
         String userId = principal.id();
 
         CompletableFuture.runAsync(() -> {
@@ -73,36 +90,103 @@ public class CourseAiController {
                         userId,
                         courseId,
                         request,
-                        event -> sendSseEvent(emitter, "progress", event));
-                sendSseEvent(emitter, "complete", result);
-                emitter.complete();
+                        event -> channel.sendEvent("progress", event));
+                channel.sendEvent("complete", result);
+                channel.complete();
             } catch (CourseException ex) {
-                sendSseEvent(
-                        emitter,
+                log.warn("Roadmap SSE error for course {}: {} - {}", courseId, ex.getCode(), ex.getMessage());
+                channel.sendEvent(
                         "error",
                         new ApiErrorResponse(ex.getCode().name(), ex.getMessage(), Instant.now(), null));
-                emitter.complete();
+                channel.complete();
             } catch (Exception ex) {
-                sendSseEvent(
-                        emitter,
+                log.error("Unexpected roadmap SSE error for course {}", courseId, ex);
+                channel.sendEvent(
                         "error",
                         new ApiErrorResponse(
                                 "AI_UPSTREAM_ERROR",
                                 "Không thể tạo lộ trình bằng AI lúc này. Vui lòng thử lại.",
                                 Instant.now(),
                                 null));
-                emitter.complete();
+                channel.complete();
+            } finally {
+                channel.stopHeartbeat();
             }
         });
 
         return emitter;
     }
 
-    private static void sendSseEvent(SseEmitter emitter, String name, Object data) {
-        try {
-            emitter.send(SseEmitter.event().name(name).data(data, MediaType.APPLICATION_JSON));
-        } catch (IOException | IllegalStateException ex) {
-            log.debug("SSE client closed before event '{}': {}", name, ex.getMessage());
+    private static final class SseChannel {
+        private final SseEmitter emitter;
+        private final AtomicBoolean closed = new AtomicBoolean(false);
+        private ScheduledFuture<?> heartbeatTask;
+
+        SseChannel(SseEmitter emitter) {
+            this.emitter = emitter;
+            emitter.onCompletion(this::markClosed);
+            emitter.onError(ex -> markClosed());
+            emitter.onTimeout(() -> {
+                sendEvent(
+                        "error",
+                        new ApiErrorResponse(
+                                "AI_UPSTREAM_ERROR",
+                                "Quá thời gian chờ AI tạo lộ trình. Vui lòng thử lại.",
+                                Instant.now(),
+                                null));
+                complete();
+            });
+        }
+
+        void startHeartbeat() {
+            sendComment("connected");
+            this.heartbeatTask = HEARTBEAT_SCHEDULER.scheduleAtFixedRate(
+                    () -> sendComment("keep-alive"),
+                    SSE_HEARTBEAT_INTERVAL_SECONDS,
+                    SSE_HEARTBEAT_INTERVAL_SECONDS,
+                    TimeUnit.SECONDS);
+        }
+
+        synchronized void sendComment(String comment) {
+            if (closed.get()) return;
+            try {
+                emitter.send(SseEmitter.event().comment(comment));
+            } catch (IOException | IllegalStateException ex) {
+                log.debug("SSE client closed during heartbeat '{}': {}", comment, ex.getMessage());
+                markClosed();
+            }
+        }
+
+        synchronized void sendEvent(String name, Object data) {
+            if (closed.get()) return;
+            try {
+                emitter.send(SseEmitter.event().name(name).data(data, MediaType.APPLICATION_JSON));
+            } catch (IOException | IllegalStateException ex) {
+                log.debug("SSE client closed before event '{}': {}", name, ex.getMessage());
+                markClosed();
+            }
+        }
+
+        synchronized void complete() {
+            if (!closed.compareAndSet(false, true)) return;
+            stopHeartbeat();
+            try {
+                emitter.complete();
+            } catch (IllegalStateException ex) {
+                log.debug("SSE emitter already completed: {}", ex.getMessage());
+            }
+        }
+
+        void markClosed() {
+            closed.set(true);
+            stopHeartbeat();
+        }
+
+        void stopHeartbeat() {
+            ScheduledFuture<?> task = this.heartbeatTask;
+            if (task != null) {
+                task.cancel(false);
+            }
         }
     }
 
@@ -136,6 +220,14 @@ public class CourseAiController {
             @PathVariable String courseId,
             @Valid @RequestBody EvaluateEssayRequest request) {
         return ResponseEntity.ok(courseAiService.evaluateEssay(principal.id(), courseId, request));
+    }
+
+    @PostMapping("/essays/analyze")
+    public ResponseEntity<CompletedQuizRecord.QuizWeaknessAnalysis> analyzeEssayWeaknesses(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable String courseId,
+            @Valid @RequestBody AnalyzeEssayWeaknessRequest request) {
+        return ResponseEntity.ok(courseAiService.analyzeEssayWeaknesses(principal.id(), courseId, request));
     }
 
     @PostMapping("/tutor")

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { cn } from 'cn'
 import {
@@ -37,6 +37,7 @@ import {
 import {
   cleanLessonTitle,
   cleanStageTitle,
+  studyService,
   type CompletedQuizRecord,
   type StudyStage,
 } from '@/services/studyService'
@@ -49,7 +50,9 @@ interface CourseQuizGeneratorProps {
   initialStageTitle?: string | null
 }
 
-const QUESTION_COUNTS = [3, 5, 8] as const
+const QUESTION_COUNTS = [15, 30, 40] as const
+const INFINITE_PAGE_SIZE = 10
+
 const DIFFICULTIES: { value: QuizDifficulty; label: string }[] = [
   { value: 'basic', label: 'Cơ bản' },
   { value: 'medium', label: 'Trung bình' },
@@ -89,10 +92,102 @@ export function CourseQuizGenerator({
     initialStageTitle || stages[0]?.title || allCourseOption,
   )
   const [selectedLessonId, setSelectedLessonId] = useState<string>('all')
-  const [count, setCount] = useState<number>(5)
+  const [count, setCount] = useState<number>(15)
   const [difficulty, setDifficulty] = useState<QuizDifficulty>('medium')
   const [reuseQuestionBank, setReuseQuestionBank] = useState<boolean>(true)
   const [isGenerating, setIsGenerating] = useState(false)
+
+  // Infinite loading state for all user quiz attempts
+  const [attempts, setAttempts] = useState<CompletedQuizRecord[]>(() =>
+    quizHistory.slice(0, INFINITE_PAGE_SIZE),
+  )
+  const [totalAttempts, setTotalAttempts] = useState<number>(quizHistory.length)
+  const [nextPage, setNextPage] = useState<number>(1)
+  const [hasMore, setHasMore] = useState<boolean>(
+    quizHistory.length > INFINITE_PAGE_SIZE,
+  )
+  const [isLoadingMore, setIsLoadingMore] = useState<boolean>(false)
+  const sentinelRef = useRef<HTMLDivElement>(null)
+  const loadingRef = useRef(false)
+
+  useEffect(() => {
+    let active = true
+    loadingRef.current = true
+    studyService
+      .listQuizAttempts(courseId, 0, INFINITE_PAGE_SIZE)
+      .then((res) => {
+        if (!active) return
+        setAttempts(res.items)
+        setTotalAttempts(res.total)
+        setNextPage(1)
+        setHasMore(res.hasMore)
+      })
+      .catch(() => {
+        if (!active) return
+        setAttempts(quizHistory.slice(0, INFINITE_PAGE_SIZE))
+        setTotalAttempts(quizHistory.length)
+        setNextPage(1)
+        setHasMore(quizHistory.length > INFINITE_PAGE_SIZE)
+      })
+      .finally(() => {
+        if (active) {
+          loadingRef.current = false
+        }
+      })
+    return () => {
+      active = false
+    }
+  }, [courseId, quizHistory])
+
+  const loadMoreAttempts = useCallback(async () => {
+    if (loadingRef.current || !hasMore) return
+    loadingRef.current = true
+    setIsLoadingMore(true)
+    try {
+      const res = await studyService.listQuizAttempts(
+        courseId,
+        nextPage,
+        INFINITE_PAGE_SIZE,
+      )
+      setAttempts((prev) => {
+        const seen = new Set(prev.map((item) => item.id))
+        const appended = res.items.filter((item) => !seen.has(item.id))
+        return [...prev, ...appended]
+      })
+      setTotalAttempts(res.total)
+      setNextPage((p) => p + 1)
+      setHasMore(res.hasMore)
+    } catch {
+      // Fallback to slicing pre-fetched course history if request fails transiently
+      setAttempts((prev) => {
+        const nextSlice = quizHistory.slice(
+          prev.length,
+          prev.length + INFINITE_PAGE_SIZE,
+        )
+        const nextLen = prev.length + nextSlice.length
+        setHasMore(nextLen < quizHistory.length)
+        return [...prev, ...nextSlice]
+      })
+    } finally {
+      loadingRef.current = false
+      setIsLoadingMore(false)
+    }
+  }, [courseId, hasMore, nextPage, quizHistory])
+
+  useEffect(() => {
+    const sentinel = sentinelRef.current
+    if (!sentinel || !hasMore) return
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          void loadMoreAttempts()
+        }
+      },
+      { rootMargin: '200px' },
+    )
+    observer.observe(sentinel)
+    return () => observer.disconnect()
+  }, [hasMore, loadMoreAttempts])
 
   const matchedStage = stages.find((s) => s.title === selectedStage)
   const stageLessons = matchedStage?.lessons ?? []
@@ -177,8 +272,8 @@ export function CourseQuizGenerator({
             Tạo bộ Quiz từ tài liệu &amp; lộ trình
           </h2>
           <p className="text-xs text-muted-foreground">
-            Chọn chặng hoặc bài học cụ thể, số lượng câu và độ khó để mở sang
-            trang làm bài Quiz riêng của bạn.
+            Chọn chặng hoặc bài học cụ thể, số lượng câu (15, 30 hoặc 40 câu) và
+            độ khó để mở sang trang làm bài Quiz riêng của bạn.
           </p>
         </div>
 
@@ -302,7 +397,7 @@ export function CourseQuizGenerator({
               Dùng lại câu hỏi liên quan từ ngân hàng
             </FieldLabel>
             <FieldDescription className="text-xs">
-              Tự động chọn tối đa ~50% câu hỏi liên quan đã sinh trước đó (ưu tiên câu bạn chưa làm), phần còn lại AI sinh mới để tạo đề nhanh hơn.
+              Tự động chọn tối đa ~50% câu hỏi liên quan đã sinh trước đó (ưu tiên câu bạn chưa làm), phần còn lại AI sinh mới theo đợt để tạo đề 15–40 câu nhanh và ổn định hơn.
             </FieldDescription>
           </FieldContent>
           <Switch
@@ -324,87 +419,117 @@ export function CourseQuizGenerator({
             ) : (
               <SparklesIcon data-icon="inline-start" aria-hidden="true" />
             )}
-            {isGenerating ? 'AI đang tạo đề Quiz…' : 'AI tạo đề & Vào làm Quiz'}
+            {isGenerating
+              ? `AI đang tạo bộ ${count} câu Quiz…`
+              : 'AI tạo đề & Vào làm Quiz'}
           </Button>
         </div>
       </section>
 
-      {/* All User Quizzes (both draft/unsubmitted and completed) */}
+      {/* All User Quizzes with Infinite Loading */}
       <section
         aria-label="Tất cả bài Quiz của bạn"
         className="flex flex-col gap-3.5 rounded-2xl border border-border bg-card p-5 sm:p-6"
       >
         <div className="flex items-center gap-2">
           <HistoryIcon className="size-4 text-pillar-quiz-fg" aria-hidden="true" />
-          <h3 className="text-lg font-semibold text-foreground">
-            Tất cả bài Quiz của bạn ({quizHistory.length})
+          <h3 className="text-lg font-semibold text-foreground tabular-nums">
+            Tất cả bài Quiz của bạn ({totalAttempts})
           </h3>
         </div>
 
-        {quizHistory.length === 0 ? (
+        {attempts.length === 0 && !isLoadingMore ? (
           <p className="rounded-xl border border-dashed border-border bg-muted/30 px-4 py-6 text-center text-xs text-muted-foreground">
             Chưa có bài Quiz nào trong khóa học này. Bấm “AI tạo đề &amp; Vào
             làm Quiz” ở trên để bắt đầu.
           </p>
         ) : (
-          <ul className="flex flex-col gap-3">
-            {quizHistory.map((record) => {
-              const isSubmitted = record.submitted !== false
-              const percent =
-                record.totalQuestions > 0
-                  ? Math.round((record.score / record.totalQuestions) * 100)
-                  : 0
-              return (
-                <li
-                  key={record.id}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-background/50 p-4"
-                >
-                  <div className="flex min-w-0 flex-1 flex-col gap-1">
-                    <span className="truncate text-sm font-semibold text-foreground">
-                      {cleanStageTitle(record.stageTitle)}
-                    </span>
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground tabular-nums">
-                      {record.lessonTitle ? (
-                        <Badge variant="outline" className="max-w-xs truncate font-normal">
-                          Bài: {cleanLessonTitle(record.lessonTitle)}
+          <>
+            <ul className="flex flex-col gap-3">
+              {attempts.map((record) => {
+                const isSubmitted = record.submitted !== false
+                const percent =
+                  record.totalQuestions > 0
+                    ? Math.round((record.score / record.totalQuestions) * 100)
+                    : 0
+                return (
+                  <li
+                    key={record.id}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-background/50 p-4"
+                  >
+                    <div className="flex min-w-0 flex-1 flex-col gap-1">
+                      <span className="truncate text-sm font-semibold text-foreground">
+                        {cleanStageTitle(record.stageTitle)}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground tabular-nums">
+                        {record.lessonTitle ? (
+                          <Badge variant="outline" className="max-w-xs truncate font-normal">
+                            Bài: {cleanLessonTitle(record.lessonTitle)}
+                          </Badge>
+                        ) : null}
+                        <Badge variant="secondary">
+                          {getDifficultyLabel(record.difficulty)}
                         </Badge>
-                      ) : null}
-                      <Badge variant="secondary">
-                        {getDifficultyLabel(record.difficulty)}
-                      </Badge>
-                      <span>{formatDateTime(record.completedAt)}</span>
+                        <span>{formatDateTime(record.completedAt)}</span>
+                      </div>
                     </div>
-                  </div>
 
-                  <div className="flex shrink-0 items-center gap-2.5">
-                    {isSubmitted ? (
-                      <Badge className="bg-pillar-roadmap-bg text-pillar-roadmap-fg hover:bg-pillar-roadmap-bg tabular-nums">
-                        {record.score}/{record.totalQuestions} câu ({percent}%)
-                      </Badge>
-                    ) : (
-                      <Badge className="bg-pillar-essay-bg text-pillar-essay-fg hover:bg-pillar-essay-bg tabular-nums">
-                        Chưa nộp · {record.totalQuestions} câu
-                      </Badge>
-                    )}
-                    <Link
-                      to={`/courses/${encodeURIComponent(courseId)}/quiz?attempt=${encodeURIComponent(record.id)}`}
-                      className={cn(
-                        buttonVariants({
-                          variant: isSubmitted ? 'outline' : 'default',
-                          size: 'sm',
-                        }),
-                        'auth-pressable text-xs font-medium',
-                        isSubmitted && 'bg-card',
+                    <div className="flex shrink-0 items-center gap-2.5">
+                      {isSubmitted ? (
+                        <Badge className="bg-pillar-roadmap-bg text-pillar-roadmap-fg hover:bg-pillar-roadmap-bg tabular-nums">
+                          {record.score}/{record.totalQuestions} câu ({percent}%)
+                        </Badge>
+                      ) : (
+                        <Badge className="bg-pillar-essay-bg text-pillar-essay-fg hover:bg-pillar-essay-bg tabular-nums">
+                          Chưa nộp · {record.totalQuestions} câu
+                        </Badge>
                       )}
-                    >
-                      {isSubmitted ? 'Xem lại bài' : 'Vào làm bài'}
-                      <ArrowRightIcon data-icon="inline-end" aria-hidden="true" />
-                    </Link>
-                  </div>
-                </li>
-              )
-            })}
-          </ul>
+                      <Link
+                        to={`/courses/${encodeURIComponent(courseId)}/quiz?attempt=${encodeURIComponent(record.id)}`}
+                        className={cn(
+                          buttonVariants({
+                            variant: isSubmitted ? 'outline' : 'default',
+                            size: 'sm',
+                          }),
+                          'auth-pressable text-xs font-medium',
+                          isSubmitted && 'bg-card',
+                        )}
+                      >
+                        {isSubmitted ? 'Xem lại bài' : 'Vào làm bài'}
+                        <ArrowRightIcon data-icon="inline-end" aria-hidden="true" />
+                      </Link>
+                    </div>
+                  </li>
+                )
+              })}
+            </ul>
+
+            <div
+              ref={sentinelRef}
+              className="flex items-center justify-center py-2"
+            >
+              {isLoadingMore ? (
+                <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <Spinner className="size-4" />
+                  <span>Đang tải thêm bài Quiz…</span>
+                </div>
+              ) : hasMore ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="text-xs text-muted-foreground"
+                  onClick={() => void loadMoreAttempts()}
+                >
+                  Tải thêm bài Quiz
+                </Button>
+              ) : attempts.length > INFINITE_PAGE_SIZE ? (
+                <span className="text-xs text-muted-foreground tabular-nums">
+                  Đã hiển thị toàn bộ {totalAttempts} bài Quiz
+                </span>
+              ) : null}
+            </div>
+          </>
         )}
       </section>
     </div>

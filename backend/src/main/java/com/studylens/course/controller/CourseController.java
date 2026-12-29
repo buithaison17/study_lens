@@ -2,6 +2,7 @@ package com.studylens.course.controller;
 
 import com.studylens.common.security.AuthPrincipal;
 import com.studylens.course.dto.CourseDtos.AddStageRequest;
+import com.studylens.course.dto.CourseDtos.AttemptPageResponse;
 import com.studylens.course.dto.CourseDtos.CourseResponse;
 import com.studylens.course.dto.CourseDtos.CreateCourseRequest;
 import com.studylens.course.dto.CourseDtos.PublicCourseResponse;
@@ -11,6 +12,8 @@ import com.studylens.course.dto.CourseDtos.StudyWorkspaceResponse;
 import com.studylens.course.dto.CourseDtos.UpdateCourseRequest;
 import com.studylens.course.dto.CourseDtos.UpdateLessonMasteryRequest;
 import com.studylens.course.dto.CourseDtos.UpdateStageRequest;
+import com.studylens.course.model.CompletedEssayRecord;
+import com.studylens.course.model.CompletedQuizRecord;
 import com.studylens.course.service.CourseService;
 import jakarta.validation.Valid;
 import java.util.List;
@@ -130,6 +133,15 @@ public class CourseController {
                 courseService.updateLessonMastery(principal.id(), courseId, stageId, lessonId, request));
     }
 
+    @GetMapping("/{courseId}/quiz-attempts")
+    public ResponseEntity<AttemptPageResponse<CompletedQuizRecord>> listQuizAttempts(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable String courseId,
+            @RequestParam(name = "page", defaultValue = "0") int page,
+            @RequestParam(name = "size", defaultValue = "10") int size) {
+        return ResponseEntity.ok(courseService.listQuizAttempts(principal.id(), courseId, page, size));
+    }
+
     @PostMapping("/{courseId}/quiz-attempts")
     public ResponseEntity<CourseResponse> recordQuizAttempt(
             @AuthenticationPrincipal AuthPrincipal principal,
@@ -137,6 +149,15 @@ public class CourseController {
             @Valid @RequestBody RecordQuizAttemptRequest request) {
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(courseService.recordQuizAttempt(principal.id(), courseId, request));
+    }
+
+    @GetMapping("/{courseId}/essay-attempts")
+    public ResponseEntity<AttemptPageResponse<CompletedEssayRecord>> listEssayAttempts(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable String courseId,
+            @RequestParam(name = "page", defaultValue = "0") int page,
+            @RequestParam(name = "size", defaultValue = "10") int size) {
+        return ResponseEntity.ok(courseService.listEssayAttempts(principal.id(), courseId, page, size));
     }
 
     @PostMapping("/{courseId}/essay-attempts")

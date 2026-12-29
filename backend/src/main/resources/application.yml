@@ -10,6 +10,9 @@ spring:
     multipart:
       max-file-size: 15MB
       max-request-size: 20MB
+  mvc:
+    async:
+      request-timeout: 600000
   data:
     mongodb:
       uri: ${MONGODB_URI:mongodb://localhost:27017/studylens}

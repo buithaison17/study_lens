@@ -3,10 +3,13 @@ package com.studylens.course.controller;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.studylens.auth.model.AuthProvider;
@@ -19,16 +22,23 @@ import com.studylens.common.config.SecurityConfig;
 import com.studylens.common.exception.GlobalExceptionHandler;
 import com.studylens.common.security.JwtAuthenticationFilter;
 import com.studylens.common.security.JwtService;
+import com.studylens.course.dto.CourseAiDtos.GenerateRoadmapResponse;
 import com.studylens.course.dto.CourseAiDtos.GeneratedQuizQuestion;
+import com.studylens.course.dto.CourseAiDtos.RoadmapProgressEvent;
+import com.studylens.course.dto.CourseDtos.AttemptPageResponse;
 import com.studylens.course.dto.CourseDtos.CourseDocumentResponse;
 import com.studylens.course.dto.CourseDtos.CourseResponse;
 import com.studylens.course.dto.CourseDtos.PublicCourseResponse;
+import com.studylens.course.model.CompletedEssayRecord;
+import com.studylens.course.model.CompletedQuizRecord;
 import com.studylens.course.service.CourseAiService;
 import com.studylens.course.service.CourseDocumentService;
 import com.studylens.course.service.CourseService;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
+import java.util.function.Consumer;
+import org.hamcrest.Matchers;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -39,6 +49,7 @@ import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 
 @WebMvcTest(controllers = {
     CategoryController.class,
@@ -184,5 +195,60 @@ class CourseControllerTest {
                                 """))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void generateRoadmapStreamEmitsProgressAndCompleteEvents() throws Exception {
+        CourseResponse course = new CourseResponse(
+                "c-1", "Kinh tế vi mô", "cat-1", "Kinh tế", false, "Minh Anh", 1,
+                null, null, null, List.of(), List.of(), 0, 0, List.of(), List.of(), Instant.now());
+        when(courseAiService.generateRoadmap(eq("u-1"), eq("c-1"), any(), any()))
+                .thenAnswer(inv -> {
+                    Consumer<RoadmapProgressEvent> listener = inv.getArgument(3);
+                    listener.accept(new RoadmapProgressEvent(50, "lessons", "Đang tạo bài học…", 1, 2));
+                    listener.accept(new RoadmapProgressEvent(100, "complete", "Hoàn tất!", 2, 2));
+                    return new GenerateRoadmapResponse(course, "Tóm tắt lộ trình");
+                });
+
+        MvcResult mvcResult = mockMvc.perform(post("/api/v1/courses/c-1/ai/roadmap/stream")
+                        .header(HttpHeaders.AUTHORIZATION, bearerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(request().asyncStarted())
+                .andReturn();
+
+        mockMvc.perform(asyncDispatch(mvcResult))
+                .andExpect(status().isOk())
+                .andExpect(content().string(Matchers.containsString("event:progress")))
+                .andExpect(content().string(Matchers.containsString("event:complete")))
+                .andExpect(content().string(Matchers.containsString("Tóm tắt lộ trình")));
+    }
+
+    @Test
+    void listQuizAndEssayAttemptsEndpointsReturnInfiniteLoadingPages() throws Exception {
+        CompletedQuizRecord quizRec = new CompletedQuizRecord(
+                "q-1", "Cung cầu", "medium", 12, 15, Instant.now(), List.of());
+        CompletedEssayRecord essayRec = new CompletedEssayRecord(
+                "e-1", "Cung cầu", "analysis", "Đề bài", "Bài viết", List.of("Ý 1"), 1, "Tốt", 1, 2, List.of(), Instant.now());
+
+        when(courseService.listQuizAttempts("u-1", "c-1", 0, 10))
+                .thenReturn(new AttemptPageResponse<>(List.of(quizRec), 15, 0, 10, true));
+        when(courseService.listEssayAttempts("u-1", "c-1", 0, 10))
+                .thenReturn(new AttemptPageResponse<>(List.of(essayRec), 1, 0, 10, false));
+
+        mockMvc.perform(get("/api/v1/courses/c-1/quiz-attempts?page=0&size=10")
+                        .header(HttpHeaders.AUTHORIZATION, bearerToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.total").value(15))
+                .andExpect(jsonPath("$.hasMore").value(true))
+                .andExpect(jsonPath("$.items[0].id").value("q-1"));
+
+        mockMvc.perform(get("/api/v1/courses/c-1/essay-attempts?page=0&size=10")
+                        .header(HttpHeaders.AUTHORIZATION, bearerToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.total").value(1))
+                .andExpect(jsonPath("$.hasMore").value(false))
+                .andExpect(jsonPath("$.items[0].id").value("e-1"));
     }
 }

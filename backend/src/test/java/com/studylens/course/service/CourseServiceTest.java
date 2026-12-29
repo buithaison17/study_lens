@@ -9,21 +9,26 @@ import static org.mockito.Mockito.when;
 
 import com.studylens.category.model.Category;
 import com.studylens.category.service.CategoryService;
+import com.studylens.course.dto.CourseDtos.AttemptPageResponse;
 import com.studylens.course.dto.CourseDtos.CourseResponse;
 import com.studylens.course.dto.CourseDtos.CreateCourseRequest;
 import com.studylens.course.dto.CourseDtos.PublicCourseResponse;
+import com.studylens.course.dto.CourseDtos.RecordEssayAttemptRequest;
 import com.studylens.course.dto.CourseDtos.RecordQuizAttemptRequest;
 import com.studylens.course.dto.CourseDtos.UpdateLessonMasteryRequest;
 import com.studylens.course.exception.CourseErrorCode;
 import com.studylens.course.exception.CourseException;
+import com.studylens.course.model.CompletedEssayRecord;
 import com.studylens.course.model.CompletedQuizRecord;
 import com.studylens.course.model.Course;
+import com.studylens.course.model.EssayAttempt;
 import com.studylens.course.model.LessonMastery;
 import com.studylens.course.model.QuizAttempt;
 import com.studylens.course.model.StageLesson;
 import com.studylens.course.model.StudyActivityLog;
 import com.studylens.course.model.StudyStage;
 import com.studylens.course.repository.CourseRepository;
+import com.studylens.course.repository.EssayAttemptRepository;
 import com.studylens.course.repository.QuizAttemptRepository;
 import com.studylens.course.repository.StudyActivityRepository;
 import java.time.Instant;
@@ -55,12 +60,15 @@ class CourseServiceTest {
     @Mock
     private QuizAttemptRepository quizAttemptRepository;
 
+    @Mock
+    private EssayAttemptRepository essayAttemptRepository;
+
     private CourseService courseService;
 
     @BeforeEach
     void setUp() {
         courseService = new CourseService(
-                courseRepository, activityRepository, documentService, categoryService, quizAttemptRepository);
+                courseRepository, activityRepository, documentService, categoryService, quizAttemptRepository, essayAttemptRepository);
     }
 
     @Test
@@ -326,6 +334,92 @@ class CourseServiceTest {
         assertThat(res.quizHistory().get(0).weaknessAnalysis().weakAreas()).hasSize(1);
         assertThat(res.quizHistory().get(0).weaknessAnalysis().weakAreas().get(0).suggestedLessonId())
                 .isEqualTo("les-1");
+    }
+
+    @Test
+    void listQuizAttemptsAndEssayAttemptsReturnPaginatedSlicesForInfiniteLoading() {
+        Course course = new Course("u-1", "Kinh tế vi mô", null, null, List.of());
+        course.setId("c-1");
+        List<QuizAttempt> quizAttempts = new ArrayList<>();
+        for (int i = 1; i <= 12; i++) {
+            QuizAttempt q = new QuizAttempt("u-1", "c-1", "stg-1", "Chặng " + i, null, null, "medium", 10, 15, Instant.now(), List.of());
+            q.setId("q-" + i);
+            quizAttempts.add(q);
+        }
+        List<EssayAttempt> essayAttempts = new ArrayList<>();
+        for (int i = 1; i <= 5; i++) {
+            EssayAttempt e = new EssayAttempt("u-1", "c-1", "stg-1", "Chặng " + i, "les-1", "Bài 1", "analysis", 2, 3, Instant.now(), List.of());
+            e.setId("e-" + i);
+            essayAttempts.add(e);
+        }
+
+        when(courseRepository.findByIdAndUserIdAndDeletedAtIsNull("c-1", "u-1")).thenReturn(Optional.of(course));
+        when(quizAttemptRepository.findAllByUserIdAndCourseIdAndDeletedAtIsNullOrderByCompletedAtDesc("u-1", "c-1"))
+                .thenReturn(quizAttempts);
+        when(essayAttemptRepository.findAllByUserIdAndCourseIdAndDeletedAtIsNullOrderByCompletedAtDesc("u-1", "c-1"))
+                .thenReturn(essayAttempts);
+
+        AttemptPageResponse<CompletedQuizRecord> page0 = courseService.listQuizAttempts("u-1", "c-1", 0, 10);
+        AttemptPageResponse<CompletedQuizRecord> page1 = courseService.listQuizAttempts("u-1", "c-1", 1, 10);
+        AttemptPageResponse<CompletedEssayRecord> essayPage = courseService.listEssayAttempts("u-1", "c-1", 0, 3);
+
+        assertThat(page0.items()).hasSize(10);
+        assertThat(page0.total()).isEqualTo(12);
+        assertThat(page0.hasMore()).isTrue();
+        assertThat(page1.items()).hasSize(2);
+        assertThat(page1.hasMore()).isFalse();
+
+        assertThat(essayPage.items()).hasSize(3);
+        assertThat(essayPage.total()).isEqualTo(5);
+        assertThat(essayPage.hasMore()).isTrue();
+    }
+
+    @Test
+    void recordEssayAttemptUpdatesExistingDraftInsteadOfDuplicating() {
+        Course course = new Course("u-1", "Kinh tế vi mô", null, null, List.of());
+        course.setId("c-1");
+        EssayAttempt draft = new EssayAttempt(
+                "u-1", "c-1", "stg-1", "Cung cầu", "les-1", "Độ co giãn", "analysis",
+                0, 1, Instant.now(),
+                List.of(new CompletedEssayRecord.CompletedEssayItem(
+                        "Phân tích Ed", "3 phần", "", List.of("Ý 1"), List.of(), false, "")));
+        draft.setId("essay-draft-1");
+        draft.setSubmitted(false);
+
+        when(courseRepository.findByIdAndUserIdAndDeletedAtIsNull("c-1", "u-1")).thenReturn(Optional.of(course));
+        when(essayAttemptRepository.findByIdAndUserIdAndCourseIdAndDeletedAtIsNull("essay-draft-1", "u-1", "c-1"))
+                .thenReturn(Optional.of(draft));
+        when(essayAttemptRepository.save(draft)).thenReturn(draft);
+        when(essayAttemptRepository.findAllByUserIdAndCourseIdAndDeletedAtIsNullOrderByCompletedAtDesc("u-1", "c-1"))
+                .thenReturn(List.of(draft));
+        when(courseRepository.save(any(Course.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(activityRepository.findByUserIdAndDeletedAtIsNull("u-1")).thenReturn(Optional.empty());
+
+        CourseResponse updated = courseService.recordEssayAttempt(
+                "u-1",
+                "c-1",
+                new RecordEssayAttemptRequest(
+                        "essay-draft-1",
+                        "stg-1",
+                        "Cung cầu",
+                        "les-1",
+                        "Độ co giãn",
+                        "analysis",
+                        "Phân tích Ed",
+                        "Bài làm đầy đủ",
+                        List.of("Ý 1"),
+                        1,
+                        "Tốt",
+                        1,
+                        1,
+                        List.of(new CompletedEssayRecord.CompletedEssayItem(
+                                "Phân tích Ed", "3 phần", "Bài làm đầy đủ", List.of("Ý 1"), List.of(0), true, "Tốt", 85, List.of(), List.of()))));
+
+        assertThat(draft.isSubmitted()).isTrue();
+        assertThat(draft.getPassedCount()).isEqualTo(1);
+        assertThat(updated.essayHistory()).hasSize(1);
+        assertThat(updated.essayHistory().get(0).id()).isEqualTo("essay-draft-1");
+        assertThat(updated.essayHistory().get(0).submitted()).isTrue();
     }
 
     @Test
