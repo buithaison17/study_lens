@@ -9,7 +9,6 @@ backend/bin/
 # Environment secrets
 .env
 .env.*
-!.env.example
 
 # Installed local agent skills (restorable via skills-lock.json)
 .agents/
