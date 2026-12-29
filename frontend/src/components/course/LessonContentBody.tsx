@@ -151,7 +151,9 @@ export function LessonContentBody({
                     aria-hidden="true"
                   />
                   <span className="font-medium">Nguồn tham khảo:</span>
-                  <span>{references.join(' · ')}</span>
+                  <span>
+                    <InlineRichText text={references.join(' · ')} />
+                  </span>
                 </div>
               ) : null}
             </section>
@@ -218,9 +220,10 @@ export function LessonContentBody({
                     ) : null}
                   </div>
 
-                  <div className="rounded-lg bg-pillar-roadmap-bg/45 px-3 py-2.5">
+                  <div className="formula-surface overflow-x-auto rounded-lg bg-pillar-roadmap-bg/45 px-3.5 py-2.5 text-pillar-roadmap-fg">
                     <RichBlockText
                       text={concept.formulaOrRule}
+                      preferMath
                       paragraphClassName="text-sm font-medium leading-relaxed text-pillar-roadmap-fg"
                     />
                   </div>
@@ -264,7 +267,7 @@ export function LessonContentBody({
                           variant="outline"
                           className="text-[11px] font-normal"
                         >
-                          {rc}
+                          <InlineRichText text={rc} />
                         </Badge>
                       ))}
                     </div>
@@ -343,7 +346,7 @@ export function LessonContentBody({
                           variant="outline"
                           className="text-[11px] font-normal"
                         >
-                          {topic}
+                          <InlineRichText text={topic} />
                         </Badge>
                       ))}
                     </div>

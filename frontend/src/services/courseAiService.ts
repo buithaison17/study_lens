@@ -89,6 +89,19 @@ export const courseAiService = {
     return data
   },
 
+  async generateLessonContent(input: {
+    courseId: string
+    stageId: string
+    lessonId: string
+    force?: boolean
+  }): Promise<StudySubject> {
+    const { data } = await apiClient.post<StudySubject>(
+      `/api/v1/courses/${encodeURIComponent(input.courseId)}/ai/stages/${encodeURIComponent(input.stageId)}/lessons/${encodeURIComponent(input.lessonId)}/generate`,
+      { force: input.force ?? false },
+    )
+    return data
+  },
+
   async generateRoadmapStream(
     input: {
       courseId: string

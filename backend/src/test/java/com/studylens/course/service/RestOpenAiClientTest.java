@@ -297,6 +297,60 @@ class RestOpenAiClientTest {
         assertThat(MAPPER.readTree(capturedBody.get()).has("messages")).isTrue();
     }
 
+    @Test
+    void cachesChatCompletionsFallbackAfterFirst404AndSendsReasoningEffort() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger responsesHits = new java.util.concurrent.atomic.AtomicInteger(0);
+        java.util.concurrent.atomic.AtomicInteger chatHits = new java.util.concurrent.atomic.AtomicInteger(0);
+        AtomicReference<String> lastChatBody = new AtomicReference<>();
+
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/responses", exchange -> {
+            responsesHits.incrementAndGet();
+            exchange.sendResponseHeaders(404, -1);
+            exchange.close();
+        });
+        server.createContext("/v1/chat/completions", exchange -> {
+            chatHits.incrementAndGet();
+            lastChatBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            byte[] respBytes = """
+                    {
+                      "object": "chat.completion",
+                      "choices": [
+                        {
+                          "message": {
+                            "role": "assistant",
+                            "content": "Fast OK"
+                          }
+                        }
+                      ]
+                    }
+                    """.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, respBytes.length);
+            exchange.getResponseBody().write(respBytes);
+            exchange.close();
+        });
+        server.start();
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/v1";
+
+        AppProperties props = new AppProperties(
+                new AppProperties.Cors(List.of("http://localhost:5173")),
+                new AppProperties.Jwt("dGVzdC1zZWNyZXQta2V5LWZvci1zdHVkeWxlbnMtand0LXNlcnZpY2UtdGVzdHMtMjU2Yml0cw==", 900_000L, 604_800_000L),
+                new AppProperties.Cookie("studylens_refresh_token", false, "Lax", ""),
+                new AppProperties.Google(""),
+                new AppProperties.PasswordReset(15L),
+                new AppProperties.OpenAi("test-key", baseUrl, "cheaperinference/beam-contributor", 30, "none"),
+                new AppProperties.Upload(15_728_640L, 60_000));
+
+        RestOpenAiClient client = new RestOpenAiClient(props);
+        assertThat(client.generateText("Sys", List.of(Map.of("role", "user", "content", "1")))).isEqualTo("Fast OK");
+        assertThat(client.generateText("Sys", List.of(Map.of("role", "user", "content", "2")))).isEqualTo("Fast OK");
+
+        assertThat(responsesHits.get()).isEqualTo(1);
+        assertThat(chatHits.get()).isEqualTo(2);
+        assertThat(MAPPER.readTree(lastChatBody.get()).path("reasoning_effort").asText()).isEqualTo("none");
+    }
+
   private String startMockServer(AtomicReference<String> capturedBody, String responseBody) throws IOException {
     server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
     server.createContext("/v1/responses", exchange -> {

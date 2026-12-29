@@ -45,6 +45,8 @@ export interface StageLesson {
   title: string
   estimatedMinutes: number
   mastery: LessonMastery
+  objective?: string
+  focusKeywords?: string[]
   sections: LessonSection[]
   concepts: LessonConcept[]
   examTraps: LessonExamTrap[]

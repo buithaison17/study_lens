@@ -251,4 +251,19 @@ class CourseControllerTest {
                 .andExpect(jsonPath("$.hasMore").value(false))
                 .andExpect(jsonPath("$.items[0].id").value("e-1"));
     }
+
+    @Test
+    void generateLessonContentEndpointReturnsUpdatedCourse() throws Exception {
+        CourseResponse res = new CourseResponse(
+                "c-1", "Kinh tế vi mô", "cat-1", "Kinh tế", false, "Minh Anh", 1,
+                null, null, null, List.of(), List.of(), 0, 0, List.of(), List.of(), Instant.now());
+        when(courseAiService.generateLessonContent("u-1", "c-1", "stg-1", "les-1", true)).thenReturn(res);
+
+        mockMvc.perform(post("/api/v1/courses/c-1/ai/stages/stg-1/lessons/les-1/generate")
+                        .header(HttpHeaders.AUTHORIZATION, bearerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"force\": true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value("c-1"));
+    }
 }

@@ -23,6 +23,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
+import { InlineRichText } from '@/components/course/RichText'
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -217,7 +218,7 @@ export function CourseRoadmapList({
                             <span className="mr-1.5 text-xs font-bold text-primary tabular-nums">
                               {String(index + 1).padStart(2, '0')}.
                             </span>
-                            {stage.title}
+                            <InlineRichText text={stage.title} />
                           </span>
 
                           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground tabular-nums">
@@ -265,7 +266,7 @@ export function CourseRoadmapList({
                   {isExpanded ? (
                     <div className="flex flex-col gap-4 border-t border-border px-4 py-4 sm:px-5">
                       <p className="text-xs leading-relaxed text-muted-foreground">
-                        {summary}
+                        <InlineRichText text={summary} />
                       </p>
 
                       <div className="flex flex-col gap-2">
@@ -286,7 +287,7 @@ export function CourseRoadmapList({
                                       {index + 1}.{lIdx + 1}
                                     </span>
                                     <span className="truncate font-medium text-foreground">
-                                      {lesson.title}
+                                      <InlineRichText text={lesson.title} />
                                     </span>
                                   </div>
 

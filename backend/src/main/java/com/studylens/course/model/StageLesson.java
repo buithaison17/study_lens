@@ -9,6 +9,8 @@ public class StageLesson {
     private String title;
     private int estimatedMinutes;
     private LessonMastery mastery = LessonMastery.UNRATED;
+    private String objective;
+    private List<String> focusKeywords = new ArrayList<>();
     private List<LessonSection> sections = new ArrayList<>();
     private List<LessonConcept> concepts = new ArrayList<>();
     private List<LessonExamTrap> examTraps = new ArrayList<>();
@@ -23,6 +25,19 @@ public class StageLesson {
             List<LessonSection> sections,
             List<LessonConcept> concepts,
             List<LessonExamTrap> examTraps) {
+        this(id, title, estimatedMinutes, mastery, sections, concepts, examTraps, null, List.of());
+    }
+
+    public StageLesson(
+            String id,
+            String title,
+            int estimatedMinutes,
+            LessonMastery mastery,
+            List<LessonSection> sections,
+            List<LessonConcept> concepts,
+            List<LessonExamTrap> examTraps,
+            String objective,
+            List<String> focusKeywords) {
         this.id = id;
         this.title = title;
         this.estimatedMinutes = estimatedMinutes;
@@ -30,6 +45,8 @@ public class StageLesson {
         this.sections = sections != null ? new ArrayList<>(sections) : new ArrayList<>();
         this.concepts = concepts != null ? new ArrayList<>(concepts) : new ArrayList<>();
         this.examTraps = examTraps != null ? new ArrayList<>(examTraps) : new ArrayList<>();
+        this.objective = objective;
+        this.focusKeywords = focusKeywords != null ? new ArrayList<>(focusKeywords) : new ArrayList<>();
     }
 
     public record LessonSection(
@@ -69,6 +86,12 @@ public class StageLesson {
 
     public LessonMastery getMastery() { return mastery; }
     public void setMastery(LessonMastery mastery) { this.mastery = mastery; }
+
+    public String getObjective() { return objective; }
+    public void setObjective(String objective) { this.objective = objective; }
+
+    public List<String> getFocusKeywords() { return focusKeywords; }
+    public void setFocusKeywords(List<String> focusKeywords) { this.focusKeywords = focusKeywords; }
 
     public List<LessonSection> getSections() { return sections; }
     public void setSections(List<LessonSection> sections) { this.sections = sections; }

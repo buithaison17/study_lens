@@ -20,6 +20,8 @@ public final class CourseAiDtos {
             CourseDtos.CourseResponse course,
             String summary) {}
 
+    public record GenerateLessonContentRequest(Boolean force) {}
+
     public record RoadmapProgressEvent(
             int percent,
             String phase,

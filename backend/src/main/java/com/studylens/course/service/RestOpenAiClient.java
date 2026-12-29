@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
@@ -40,7 +41,8 @@ public class RestOpenAiClient implements OpenAiClient {
     private final String apiKey;
     private final String baseUrl;
     private final String model;
-    private final boolean directChatCompletions;
+    private final String reasoningEffort;
+    private final AtomicBoolean useChatCompletions;
     private final String chatCompletionsUri;
 
     public RestOpenAiClient(AppProperties properties) {
@@ -48,16 +50,17 @@ public class RestOpenAiClient implements OpenAiClient {
         this.apiKey = cfg != null && cfg.apiKey() != null ? cfg.apiKey().trim() : "";
         this.baseUrl = cfg != null && cfg.baseUrl() != null ? cfg.baseUrl().trim().replaceAll("/+$", "") : "";
         this.model = cfg != null && cfg.model() != null ? cfg.model().trim() : "";
+        this.reasoningEffort = cfg != null && cfg.reasoningEffort() != null ? cfg.reasoningEffort().trim() : "";
 
         String lowerUrl = this.baseUrl.toLowerCase();
         if (lowerUrl.endsWith("/chat/completions")) {
-            this.directChatCompletions = true;
+            this.useChatCompletions = new AtomicBoolean(true);
             this.chatCompletionsUri = "";
         } else if (lowerUrl.endsWith("/chat")) {
-            this.directChatCompletions = true;
+            this.useChatCompletions = new AtomicBoolean(true);
             this.chatCompletionsUri = "/completions";
         } else {
-            this.directChatCompletions = false;
+            this.useChatCompletions = new AtomicBoolean(false);
             this.chatCompletionsUri = "/chat/completions";
         }
 
@@ -89,7 +92,7 @@ public class RestOpenAiClient implements OpenAiClient {
                 Map.of("role", "system", "content", appendSchemaInstruction(systemPrompt, jsonSchema)),
                 Map.of("role", "user", "content", userPrompt));
 
-        if (directChatCompletions) {
+        if (useChatCompletions.get()) {
             return unwrapJson(callChatCompletionsApi(messages));
         }
 
@@ -104,6 +107,9 @@ public class RestOpenAiClient implements OpenAiClient {
         payload.put("stream", false);
         payload.put("input", messages);
         payload.put("text", Map.of("format", format));
+        if (!reasoningEffort.isBlank()) {
+            payload.put("reasoning", Map.of("effort", reasoningEffort));
+        }
 
         return unwrapJson(callResponsesWithFallback(payload, messages));
     }
@@ -116,7 +122,7 @@ public class RestOpenAiClient implements OpenAiClient {
         messages.add(Map.of("role", "system", "content", systemPrompt));
         messages.addAll(inputMessages);
 
-        if (directChatCompletions) {
+        if (useChatCompletions.get()) {
             return stripEchoedTags(callChatCompletionsApi(messages));
         }
 
@@ -124,6 +130,9 @@ public class RestOpenAiClient implements OpenAiClient {
         payload.put("model", model);
         payload.put("stream", false);
         payload.put("input", messages);
+        if (!reasoningEffort.isBlank()) {
+            payload.put("reasoning", Map.of("effort", reasoningEffort));
+        }
 
         return stripEchoedTags(callResponsesWithFallback(payload, messages));
     }
@@ -134,7 +143,9 @@ public class RestOpenAiClient implements OpenAiClient {
         } catch (HttpStatusCodeException ex) {
             int code = ex.getStatusCode().value();
             if (code == 404 || code == 405) {
-                log.info("AI endpoint /responses returned {}; falling back to {}", code, chatCompletionsUri);
+                if (useChatCompletions.compareAndSet(false, true)) {
+                    log.info("AI endpoint /responses returned {}; switching permanently to {}", code, chatCompletionsUri);
+                }
                 return callChatCompletionsApi(messages);
             }
             throw translateHttpError(ex);
@@ -148,6 +159,9 @@ public class RestOpenAiClient implements OpenAiClient {
         payload.put("model", model);
         payload.put("stream", false);
         payload.put("messages", messages);
+        if (!reasoningEffort.isBlank()) {
+            payload.put("reasoning_effort", reasoningEffort);
+        }
 
         try {
             return executePost(chatCompletionsUri, payload);

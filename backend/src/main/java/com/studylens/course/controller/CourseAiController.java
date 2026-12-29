@@ -9,11 +9,13 @@ import com.studylens.course.dto.CourseAiDtos.AskTutorResponse;
 import com.studylens.course.dto.CourseAiDtos.EvaluateEssayRequest;
 import com.studylens.course.dto.CourseAiDtos.EvaluateEssayResponse;
 import com.studylens.course.dto.CourseAiDtos.GenerateEssaySetRequest;
+import com.studylens.course.dto.CourseAiDtos.GenerateLessonContentRequest;
 import com.studylens.course.dto.CourseAiDtos.GenerateQuizRequest;
 import com.studylens.course.dto.CourseAiDtos.GenerateRoadmapRequest;
 import com.studylens.course.dto.CourseAiDtos.GenerateRoadmapResponse;
 import com.studylens.course.dto.CourseAiDtos.GeneratedEssayExercise;
 import com.studylens.course.dto.CourseAiDtos.GeneratedQuizQuestion;
+import com.studylens.course.dto.CourseDtos.CourseResponse;
 import com.studylens.course.exception.CourseException;
 import com.studylens.course.model.CompletedQuizRecord;
 import com.studylens.course.service.CourseAiService;
@@ -67,6 +69,18 @@ public class CourseAiController {
             @PathVariable String courseId,
             @Valid @RequestBody(required = false) GenerateRoadmapRequest request) {
         return ResponseEntity.ok(courseAiService.generateRoadmap(principal.id(), courseId, request));
+    }
+
+    @PostMapping("/stages/{stageId}/lessons/{lessonId}/generate")
+    public ResponseEntity<CourseResponse> generateLessonContent(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable String courseId,
+            @PathVariable String stageId,
+            @PathVariable String lessonId,
+            @RequestBody(required = false) GenerateLessonContentRequest request) {
+        boolean force = request != null && Boolean.TRUE.equals(request.force());
+        return ResponseEntity.ok(
+                courseAiService.generateLessonContent(principal.id(), courseId, stageId, lessonId, force));
     }
 
     @PostMapping(value = "/roadmap/stream", produces = "text/event-stream;charset=UTF-8")

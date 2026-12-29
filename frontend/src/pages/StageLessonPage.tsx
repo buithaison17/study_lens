@@ -1,19 +1,22 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { cn } from 'cn'
 import { toast } from 'sonner'
 import {
+  AlertTriangleIcon,
   ArrowLeftIcon,
   ArrowRightIcon,
   CheckCircle2Icon,
   ClockIcon,
   PanelLeftCloseIcon,
   PanelLeftOpenIcon,
+  RefreshCwIcon,
   SparklesIcon,
 } from 'lucide-react'
 import { AiTutorSheet } from '@/components/course/AiTutorSheet'
 import { LessonContentBody } from '@/components/course/LessonContentBody'
 import { LessonCurriculumSidebar } from '@/components/course/LessonCurriculumSidebar'
+import { InlineRichText } from '@/components/course/RichText'
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
 import {
@@ -30,8 +33,10 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { ApiClientError } from '@/lib/apiClient'
+import { courseAiService } from '@/services/courseAiService'
 import {
   cleanLessonTitle,
   cleanStageTitle,
@@ -65,6 +70,32 @@ const MASTERY_OPTIONS: {
   },
 ]
 
+function mergeUpdatedLesson(
+  prev: StudySubject | null,
+  updated: StudySubject,
+  stageId: string,
+  lessonId: string,
+): StudySubject {
+  if (!prev || prev.id !== updated.id) return updated
+  const updatedLesson = updated.stages
+    .find((s) => s.id === stageId)
+    ?.lessons?.find((l) => l.id === lessonId)
+  if (!updatedLesson) return updated
+  return {
+    ...prev,
+    stages: prev.stages.map((st) =>
+      st.id !== stageId
+        ? st
+        : {
+            ...st,
+            lessons: (st.lessons ?? []).map((ls) =>
+              ls.id === lessonId ? updatedLesson : ls,
+            ),
+          },
+    ),
+  }
+}
+
 export function StageLessonPage() {
   const { courseId, stageId } = useParams<{
     courseId: string
@@ -78,6 +109,14 @@ export function StageLessonPage() {
   const [mobileTocOpen, setMobileTocOpen] = useState(false)
   const [aiSheetOpen, setAiSheetOpen] = useState(false)
   const [aiPrompt, setAiPrompt] = useState<string | null>(null)
+  const [manualGeneratingKey, setManualGeneratingKey] = useState<string | null>(
+    null,
+  )
+  const [lessonGenError, setLessonGenError] = useState<{
+    key: string
+    message: string
+  } | null>(null)
+  const autoTriggeredKeysRef = useRef<Set<string>>(new Set())
 
   useEffect(() => {
     if (!courseId) return
@@ -99,6 +138,72 @@ export function StageLessonPage() {
   }, [courseId])
 
   const stage = subject?.stages.find((st) => st.id === stageId)
+  const requestedLessonId = searchParams.get('lesson')
+  const resolvedLessons = stage ? getStageLessons(stage) : []
+  const resolvedActiveLesson = stage
+    ? (resolvedLessons.find((l) => l.id === requestedLessonId) ??
+      resolvedLessons[0])
+    : null
+  const activeLessonKey =
+    subject && stage && resolvedActiveLesson
+      ? `${stage.id}:${resolvedActiveLesson.id}`
+      : null
+  const activeLessonNeedsContent = Boolean(
+    resolvedActiveLesson &&
+      (!resolvedActiveLesson.sections ||
+        resolvedActiveLesson.sections.length === 0),
+  )
+
+  useEffect(() => {
+    if (
+      !subject ||
+      !stage ||
+      !resolvedActiveLesson ||
+      !activeLessonKey ||
+      !activeLessonNeedsContent
+    ) {
+      return
+    }
+    if (autoTriggeredKeysRef.current.has(activeLessonKey)) {
+      return
+    }
+    autoTriggeredKeysRef.current.add(activeLessonKey)
+
+    const targetCourseId = subject.id
+    const targetStageId = stage.id
+    const targetLessonId = resolvedActiveLesson.id
+    courseAiService
+      .generateLessonContent({
+        courseId: targetCourseId,
+        stageId: targetStageId,
+        lessonId: targetLessonId,
+        force: false,
+      })
+      .then((updatedCourse) => {
+        setSubject((prev) =>
+          mergeUpdatedLesson(prev, updatedCourse, targetStageId, targetLessonId),
+        )
+        setLessonGenError((prev) =>
+          prev?.key === activeLessonKey ? null : prev,
+        )
+      })
+      .catch((error: unknown) => {
+        autoTriggeredKeysRef.current.delete(activeLessonKey)
+        setLessonGenError({
+          key: activeLessonKey,
+          message:
+            error instanceof ApiClientError
+              ? error.message
+              : 'AI chưa thể biên soạn nội dung bài học lúc này. Vui lòng thử lại.',
+        })
+      })
+  }, [
+    subject,
+    stage,
+    resolvedActiveLesson,
+    activeLessonKey,
+    activeLessonNeedsContent,
+  ])
 
   if (isLoading) {
     return (
@@ -137,10 +242,46 @@ export function StageLessonPage() {
     )
   }
 
-  const lessons = getStageLessons(stage)
-  const requestedLessonId = searchParams.get('lesson')
-  const activeLesson =
-    lessons.find((l) => l.id === requestedLessonId) ?? lessons[0]
+  const lessons = resolvedLessons
+  const activeLesson = resolvedActiveLesson!
+  const currentError =
+    lessonGenError && lessonGenError.key === activeLessonKey
+      ? lessonGenError.message
+      : null
+  const isManualGenerating =
+    manualGeneratingKey !== null && manualGeneratingKey === activeLessonKey
+  const isGeneratingContent =
+    isManualGenerating || (activeLessonNeedsContent && !currentError)
+
+  async function handleGenerateLesson(force: boolean) {
+    if (!subject || !stage || !activeLessonKey) return
+    setManualGeneratingKey(activeLessonKey)
+    setLessonGenError(null)
+    try {
+      const updated = await courseAiService.generateLessonContent({
+        courseId: subject.id,
+        stageId: stage.id,
+        lessonId: activeLesson.id,
+        force,
+      })
+      setSubject(updated)
+      if (force) {
+        toast.success('AI đã biên soạn lại nội dung chi tiết cho bài học.')
+      }
+    } catch (error) {
+      const msg =
+        error instanceof ApiClientError
+          ? error.message
+          : 'AI chưa thể biên soạn nội dung bài học lúc này. Vui lòng thử lại.'
+      if (activeLessonNeedsContent) {
+        setLessonGenError({ key: activeLessonKey, message: msg })
+      } else {
+        toast.error(msg)
+      }
+    } finally {
+      setManualGeneratingKey((prev) => (prev === activeLessonKey ? null : prev))
+    }
+  }
 
   // Build flat sequence across all stages for Previous / Next lesson navigation
   const flatLessons = subject.stages.flatMap((st) =>
@@ -317,29 +458,109 @@ export function StageLessonPage() {
           <article className="mx-auto flex w-full max-w-[72ch] flex-col gap-8">
             {/* Lesson Heading */}
             <header className="flex flex-col gap-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <Badge className="bg-pillar-roadmap-bg text-pillar-roadmap-fg hover:bg-pillar-roadmap-bg tabular-nums">
-                  Chặng {String(stageIndex + 1).padStart(2, '0')} —{' '}
-                  {cleanStageTitle(stage.title)}
-                </Badge>
-                <span className="inline-flex items-center gap-1 text-xs text-muted-foreground tabular-nums">
-                  <ClockIcon className="size-3.5" aria-hidden="true" />
-                  ~{activeLesson.estimatedMinutes} phút đọc
-                </span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge className="bg-pillar-roadmap-bg text-pillar-roadmap-fg hover:bg-pillar-roadmap-bg tabular-nums">
+                    Chặng {String(stageIndex + 1).padStart(2, '0')} —{' '}
+                    <InlineRichText text={cleanStageTitle(stage.title)} />
+                  </Badge>
+                  <span className="inline-flex items-center gap-1 text-xs text-muted-foreground tabular-nums">
+                    <ClockIcon className="size-3.5" aria-hidden="true" />
+                    ~{activeLesson.estimatedMinutes} phút đọc
+                  </span>
+                </div>
+
+                {!activeLessonNeedsContent ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={isManualGenerating}
+                    className="bg-card text-xs font-medium"
+                    onClick={() => void handleGenerateLesson(true)}
+                  >
+                    {isManualGenerating ? (
+                      <Spinner data-icon="inline-start" />
+                    ) : (
+                      <RefreshCwIcon
+                        data-icon="inline-start"
+                        aria-hidden="true"
+                      />
+                    )}
+                    {isManualGenerating ? 'Đang biên soạn lại…' : 'Biên soạn lại'}
+                  </Button>
+                ) : null}
               </div>
 
               <h1 className="text-3xl font-semibold leading-tight text-foreground sm:text-4xl">
-                {cleanLessonTitle(activeLesson.title)}
+                <InlineRichText text={cleanLessonTitle(activeLesson.title)} />
               </h1>
+
+              {activeLesson.objective && activeLessonNeedsContent ? (
+                <p className="text-sm leading-relaxed text-muted-foreground">
+                  Mục tiêu bài học:{' '}
+                  <InlineRichText text={activeLesson.objective} />
+                </p>
+              ) : null}
             </header>
 
             <Separator />
 
-            {/* 3 Core Learning Content Blocks */}
-            <LessonContentBody
-              lesson={activeLesson}
-              onAskAiAboutSection={handleAskAiAboutSection}
-            />
+            {/* 3 Core Learning Content Blocks (or On-Demand AI Generation State) */}
+            {isGeneratingContent && activeLessonNeedsContent ? (
+              <section
+                aria-label="AI đang biên soạn nội dung chi tiết bài học"
+                className="flex flex-col gap-6 rounded-2xl border border-primary/25 bg-card p-6"
+              >
+                <div className="flex items-center gap-2.5 text-sm font-medium text-pillar-roadmap-fg">
+                  <Spinner className="size-4" />
+                  <span>
+                    AI đang biên soạn nội dung chi tiết cho bài học này từ tài
+                    liệu khóa học…
+                  </span>
+                </div>
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  Nội dung sẽ được lưu tự động sau khi hoàn tất — những lần mở
+                  sau sẽ hiển thị ngay lập tức.
+                </p>
+                <div className="flex flex-col gap-3">
+                  <Skeleton className="h-6 w-2/5" />
+                  <Skeleton className="h-4 w-full" />
+                  <Skeleton className="h-4 w-11/12" />
+                  <Skeleton className="h-4 w-4/5" />
+                </div>
+                <div className="flex flex-col gap-3">
+                  <Skeleton className="h-6 w-1/3" />
+                  <Skeleton className="h-20 w-full rounded-xl" />
+                </div>
+              </section>
+            ) : currentError && activeLessonNeedsContent ? (
+              <section
+                aria-label="Lỗi biên soạn nội dung bài học"
+                className="flex flex-col items-start gap-4 rounded-2xl border border-destructive/30 bg-card p-6"
+              >
+                <div className="flex items-center gap-2 text-sm font-semibold text-destructive">
+                  <AlertTriangleIcon className="size-4 shrink-0" aria-hidden="true" />
+                  <span>Chưa thể biên soạn nội dung bài học</span>
+                </div>
+                <p className="text-sm text-muted-foreground">{currentError}</p>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={isManualGenerating}
+                  className="auth-pressable font-medium"
+                  onClick={() => void handleGenerateLesson(false)}
+                >
+                  <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
+                  Thử biên soạn lại
+                </Button>
+              </section>
+            ) : (
+              <LessonContentBody
+                lesson={activeLesson}
+                onAskAiAboutSection={handleAskAiAboutSection}
+              />
+            )}
 
             <Separator />
 

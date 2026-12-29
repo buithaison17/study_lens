@@ -164,13 +164,11 @@ class CourseAiServiceTest {
     }
 
     @Test
-    void generateRoadmapGeneratesPerLessonDeepDetailAndSanitizesDuplicatePrefixes() {
+    void generateRoadmapBuildsOutlineAndSkeletonLessonsWithoutGeneratingLessonDetails() {
         when(courseService.findOwnedCourse("u-1", "c-1")).thenReturn(sampleCourse);
         when(courseRepository.save(any(Course.class))).thenAnswer(inv -> inv.getArgument(0));
         when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("StudyRoadmapOutline"), anyMap()))
                 .thenReturn(OUTLINE_TWO_LESSONS_JSON);
-        when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("StudyLessonDetail"), anyMap()))
-                .thenReturn(LESSON_DETAIL_JSON);
 
         GenerateRoadmapResponse res = aiService.generateRoadmap("u-1", "c-1", new GenerateRoadmapRequest(null, true));
 
@@ -179,25 +177,23 @@ class CourseAiServiceTest {
         StudyStage stage = res.course().stages().get(0);
         assertThat(stage.getTitle()).isEqualTo("Cung và Cầu");
         assertThat(stage.getLessons()).hasSize(2);
-        assertThat(stage.getLessons().get(0).getTitle()).isEqualTo("Quy luật cầu và đường cầu");
-        assertThat(stage.getLessons().get(1).getTitle()).isEqualTo("Cân bằng thị trường");
 
         StageLesson firstLesson = stage.getLessons().get(0);
-        assertThat(firstLesson.getSections()).hasSize(1);
-        assertThat(firstLesson.getSections().get(0).paragraphs()).hasSize(3);
-        assertThat(firstLesson.getSections().get(0).subsections()).hasSize(1);
-        assertThat(firstLesson.getSections().get(0).examples()).hasSize(1);
-        assertThat(firstLesson.getSections().get(0).references()).containsExactly("chuong1.pdf");
-        assertThat(firstLesson.getConcepts().get(0).commonMistakes()).hasSize(1);
-        assertThat(firstLesson.getExamTraps().get(0).preventionTips()).hasSize(1);
+        assertThat(firstLesson.getTitle()).isEqualTo("Quy luật cầu và đường cầu");
+        assertThat(firstLesson.getObjective()).isEqualTo("Hiểu cơ chế giá và lượng cầu");
+        assertThat(firstLesson.getFocusKeywords()).containsExactly("quy luật cầu", "độ co giãn");
+        assertThat(firstLesson.getSections()).isEmpty();
+        assertThat(firstLesson.getConcepts()).isEmpty();
+        assertThat(firstLesson.getExamTraps()).isEmpty();
+        assertThat(stage.getLessons().get(1).getTitle()).isEqualTo("Cân bằng thị trường");
 
-        verify(openAiClient, times(2)).generateStructuredJson(anyString(), anyString(), eq("StudyLessonDetail"), anyMap());
+        verify(openAiClient, never()).generateStructuredJson(anyString(), anyString(), eq("StudyLessonDetail"), anyMap());
         verify(openAiClient, never()).generateText(anyString(), anyList());
         verify(courseService).recordTodayActivity("u-1");
     }
 
     @Test
-    void generateRoadmapMapsChunksBeforeOutlineAndPerLessonDetailForLongDocuments() {
+    void generateRoadmapMapsChunksBeforeOutlineForLongDocuments() {
         String longDocText = ("Chương 1 Cung cầu và cân bằng thị trường. " + "Nội dung chi tiết cung cầu. ".repeat(220) + "\n\n")
                 + ("Chương 2 Độ co giãn của cầu theo giá Ed. " + "Phân tích độ co giãn và doanh thu. ".repeat(220) + "\n\n")
                 + ("Chương 3 Cấu trúc thị trường độc quyền. " + "Doanh thu cận biên và chi phí cận biên. ".repeat(220));
@@ -211,27 +207,102 @@ class CourseAiServiceTest {
         when(openAiClient.generateText(anyString(), anyList())).thenReturn("- Tóm tắt chunk ngắn gọn về cung cầu và độ co giãn.");
         when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("StudyRoadmapOutline"), anyMap()))
                 .thenReturn(OUTLINE_SINGLE_LESSON_JSON);
-        when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("StudyLessonDetail"), anyMap()))
-                .thenReturn(LESSON_DETAIL_JSON);
 
         GenerateRoadmapResponse res = aiService.generateRoadmap("u-1", "c-long", new GenerateRoadmapRequest(null, true));
 
         assertThat(res.course().stages()).hasSize(1);
         assertThat(res.course().stages().get(0).getLessons()).hasSize(1);
+        assertThat(res.course().stages().get(0).getLessons().get(0).getSections()).isEmpty();
         verify(openAiClient, times(new DocumentChunker().chunkDocuments(null, longCourse.getDocuments()).size()))
                 .generateText(anyString(), anyList());
+        verify(openAiClient, never()).generateStructuredJson(anyString(), anyString(), eq("StudyLessonDetail"), anyMap());
         ArgumentCaptor<String> outlinePromptCaptor = ArgumentCaptor.forClass(String.class);
         verify(openAiClient).generateStructuredJson(anyString(), outlinePromptCaptor.capture(), eq("StudyRoadmapOutline"), anyMap());
         assertThat(outlinePromptCaptor.getValue()).contains("Tóm tắt chunk ngắn gọn");
     }
 
     @Test
-    void generateRoadmapParsesLenientJsonWithTrailingCommaAndRawNewlines() {
+    void generateRoadmapRetriesOnceOnMalformedOutlineJson() {
         when(courseService.findOwnedCourse("u-1", "c-1")).thenReturn(sampleCourse);
         when(courseRepository.save(any(Course.class))).thenAnswer(inv -> inv.getArgument(0));
         when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("StudyRoadmapOutline"), anyMap()))
+                .thenReturn("not valid json")
                 .thenReturn(OUTLINE_SINGLE_LESSON_JSON);
+
+        GenerateRoadmapResponse res = aiService.generateRoadmap("u-1", "c-1", new GenerateRoadmapRequest(null, true));
+
+        assertThat(res.course().stages()).hasSize(1);
+        verify(openAiClient, times(2)).generateStructuredJson(anyString(), anyString(), eq("StudyRoadmapOutline"), anyMap());
+    }
+
+    @Test
+    void generateRoadmapEmitsMonotonicProgressEventsUpTo100Percent() {
+        when(courseService.findOwnedCourse("u-1", "c-1")).thenReturn(sampleCourse);
+        when(courseRepository.save(any(Course.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("StudyRoadmapOutline"), anyMap()))
+                .thenReturn(OUTLINE_TWO_LESSONS_JSON);
+
+        List<RoadmapProgressEvent> events = new CopyOnWriteArrayList<>();
+        GenerateRoadmapResponse res = aiService.generateRoadmap(
+                "u-1", "c-1", new GenerateRoadmapRequest(null, true), events::add);
+
+        assertThat(res.course().stages()).hasSize(1);
+        assertThat(events).isNotEmpty();
+        assertThat(events.get(0).percent()).isGreaterThan(0);
+        assertThat(events.get(events.size() - 1).percent()).isEqualTo(100);
+        for (int i = 1; i < events.size(); i++) {
+            assertThat(events.get(i).percent()).isGreaterThanOrEqualTo(events.get(i - 1).percent());
+        }
+        assertThat(events).extracting(RoadmapProgressEvent::phase).contains("outline", "saving", "complete");
+    }
+
+    @Test
+    void generateLessonContentGeneratesDeepDetailPreservesIdAndMasteryAndIsIdempotent() {
+        StageLesson skeleton = new StageLesson(
+                "les-1", "Quy luật cầu và đường cầu", 25, LessonMastery.OKAY,
+                List.of(), List.of(), List.of(),
+                "Hiểu cơ chế giá và lượng cầu", List.of("quy luật cầu", "độ co giãn"));
+        StudyStage stage = new StudyStage("stg-1", "Cung và Cầu", false, "Nắm vững cung cầu", 45, List.of(), List.of(skeleton));
+        sampleCourse.setStages(List.of(stage));
+
+        when(courseService.findOwnedCourse("u-1", "c-1")).thenReturn(sampleCourse);
+        when(courseRepository.save(any(Course.class))).thenAnswer(inv -> inv.getArgument(0));
         when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("StudyLessonDetail"), anyMap()))
+                .thenReturn(LESSON_DETAIL_JSON);
+
+        com.studylens.course.dto.CourseDtos.CourseResponse updated = aiService.generateLessonContent(
+                "u-1", "c-1", "stg-1", "les-1", false);
+
+        StageLesson populated = updated.stages().get(0).getLessons().get(0);
+        assertThat(populated.getId()).isEqualTo("les-1");
+        assertThat(populated.getMastery()).isEqualTo(LessonMastery.OKAY);
+        assertThat(populated.getSections()).hasSize(1);
+        assertThat(populated.getSections().get(0).paragraphs()).hasSize(3);
+        assertThat(populated.getConcepts().get(0).commonMistakes()).hasSize(1);
+        assertThat(populated.getExamTraps().get(0).preventionTips()).hasSize(1);
+        verify(openAiClient, times(1)).generateStructuredJson(anyString(), anyString(), eq("StudyLessonDetail"), anyMap());
+        verify(courseService).recordTodayActivity("u-1");
+
+        // Second call without force must NOT call AI again
+        aiService.generateLessonContent("u-1", "c-1", "stg-1", "les-1", false);
+        verify(openAiClient, times(1)).generateStructuredJson(anyString(), anyString(), eq("StudyLessonDetail"), anyMap());
+
+        // Calling with force=true regenerates
+        aiService.generateLessonContent("u-1", "c-1", "stg-1", "les-1", true);
+        verify(openAiClient, times(2)).generateStructuredJson(anyString(), anyString(), eq("StudyLessonDetail"), anyMap());
+    }
+
+    @Test
+    void generateLessonContentParsesLenientJsonAndRetriesOnceOnMalformedDetail() {
+        StageLesson skeleton = new StageLesson(
+                "les-1", "Ví dụ code", 20, LessonMastery.UNRATED,
+                List.of(), List.of(), List.of(), "Nắm cú pháp", List.of("code"));
+        sampleCourse.setStages(List.of(new StudyStage("stg-1", "Chặng 1", false, "Tóm tắt", 30, List.of(), List.of(skeleton))));
+
+        when(courseService.findOwnedCourse("u-1", "c-1")).thenReturn(sampleCourse);
+        when(courseRepository.save(any(Course.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("StudyLessonDetail"), anyMap()))
+                .thenReturn("{truncated json")
                 .thenReturn("{\n"
                         + "  \"sections\": [\n"
                         + "    {\n"
@@ -247,90 +318,41 @@ class CourseAiServiceTest {
                         + "  \"examTraps\": [],\n"
                         + "}");
 
-        GenerateRoadmapResponse res = aiService.generateRoadmap("u-1", "c-1", new GenerateRoadmapRequest(null, true));
+        com.studylens.course.dto.CourseDtos.CourseResponse res = aiService.generateLessonContent(
+                "u-1", "c-1", "stg-1", "les-1", false);
 
-        assertThat(res.course().stages()).hasSize(1);
-        assertThat(res.course().stages().get(0).getLessons().get(0).getSections()).hasSize(1);
-    }
-
-    @Test
-    void generateRoadmapRetriesOnceOnMalformedOutlineJson() {
-        when(courseService.findOwnedCourse("u-1", "c-1")).thenReturn(sampleCourse);
-        when(courseRepository.save(any(Course.class))).thenAnswer(inv -> inv.getArgument(0));
-        when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("StudyRoadmapOutline"), anyMap()))
-                .thenReturn("not valid json")
-                .thenReturn(OUTLINE_SINGLE_LESSON_JSON);
-        when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("StudyLessonDetail"), anyMap()))
-                .thenReturn(LESSON_DETAIL_JSON);
-
-        GenerateRoadmapResponse res = aiService.generateRoadmap("u-1", "c-1", new GenerateRoadmapRequest(null, true));
-
-        assertThat(res.course().stages()).hasSize(1);
-        verify(openAiClient, times(2)).generateStructuredJson(anyString(), anyString(), eq("StudyRoadmapOutline"), anyMap());
-    }
-
-    @Test
-    void generateRoadmapEmitsMonotonicProgressEventsUpTo100Percent() {
-        when(courseService.findOwnedCourse("u-1", "c-1")).thenReturn(sampleCourse);
-        when(courseRepository.save(any(Course.class))).thenAnswer(inv -> inv.getArgument(0));
-        when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("StudyRoadmapOutline"), anyMap()))
-                .thenReturn(OUTLINE_TWO_LESSONS_JSON);
-        when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("StudyLessonDetail"), anyMap()))
-                .thenReturn(LESSON_DETAIL_JSON);
-
-        List<RoadmapProgressEvent> events = new CopyOnWriteArrayList<>();
-        GenerateRoadmapResponse res = aiService.generateRoadmap(
-                "u-1", "c-1", new GenerateRoadmapRequest(null, true), events::add);
-
-        assertThat(res.course().stages()).hasSize(1);
-        assertThat(events).isNotEmpty();
-        assertThat(events.get(0).percent()).isGreaterThan(0);
-        assertThat(events.get(events.size() - 1).percent()).isEqualTo(100);
-        for (int i = 1; i < events.size(); i++) {
-            assertThat(events.get(i).percent()).isGreaterThanOrEqualTo(events.get(i - 1).percent());
-        }
-        assertThat(events).extracting(RoadmapProgressEvent::phase).contains("outline", "lessons", "complete");
-    }
-
-    @Test
-    void generateRoadmapRetriesOnceOnMalformedLessonDetailJson() {
-        when(courseService.findOwnedCourse("u-1", "c-1")).thenReturn(sampleCourse);
-        when(courseRepository.save(any(Course.class))).thenAnswer(inv -> inv.getArgument(0));
-        when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("StudyRoadmapOutline"), anyMap()))
-                .thenReturn(OUTLINE_SINGLE_LESSON_JSON);
-        when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("StudyLessonDetail"), anyMap()))
-                .thenReturn("{truncated json")
-                .thenReturn(LESSON_DETAIL_JSON);
-
-        GenerateRoadmapResponse res = aiService.generateRoadmap("u-1", "c-1", new GenerateRoadmapRequest(null, true));
-
-        assertThat(res.course().stages()).hasSize(1);
-        assertThat(res.course().stages().get(0).getLessons()).hasSize(1);
+        assertThat(res.stages().get(0).getLessons().get(0).getSections()).hasSize(1);
         verify(openAiClient, times(2)).generateStructuredJson(anyString(), anyString(), eq("StudyLessonDetail"), anyMap());
     }
 
     @Test
-    void generateRoadmapPreservesRateLimitErrorAndExistingStagesWhenParallelLessonFails() {
-        StudyStage existingStage = new StudyStage("stg_old", "Chặng cũ", false, "Tóm tắt cũ", 30, List.of(), List.of());
-        sampleCourse.setStages(List.of(existingStage));
+    void generateLessonContentRejectsUnknownLessonAndPreservesRateLimitErrors() {
+        StageLesson skeleton = new StageLesson(
+                "les-1", "Bài 1", 20, LessonMastery.UNRATED, List.of(), List.of(), List.of());
+        sampleCourse.setStages(List.of(new StudyStage("stg-1", "Chặng 1", false, "Tóm tắt", 30, List.of(), List.of(skeleton))));
         when(courseService.findOwnedCourse("u-1", "c-1")).thenReturn(sampleCourse);
-        when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("StudyRoadmapOutline"), anyMap()))
-                .thenReturn(OUTLINE_TWO_LESSONS_JSON);
+
+        assertThatThrownBy(() -> aiService.generateLessonContent("u-1", "c-1", "stg-1", "les-missing", false))
+                .isInstanceOf(CourseException.class)
+                .satisfies(ex -> {
+                    CourseException ce = (CourseException) ex;
+                    assertThat(ce.getCode()).isEqualTo(CourseErrorCode.LESSON_NOT_FOUND);
+                    assertThat(ce.getStatus()).isEqualTo(HttpStatus.NOT_FOUND);
+                });
+
         when(openAiClient.generateStructuredJson(anyString(), anyString(), eq("StudyLessonDetail"), anyMap()))
                 .thenThrow(new CourseException(
                         CourseErrorCode.AI_RATE_LIMITED,
                         HttpStatus.TOO_MANY_REQUESTS,
                         "Hệ thống AI đang quá tải."));
 
-        assertThatThrownBy(() -> aiService.generateRoadmap("u-1", "c-1", new GenerateRoadmapRequest(null, true)))
+        assertThatThrownBy(() -> aiService.generateLessonContent("u-1", "c-1", "stg-1", "les-1", false))
                 .isInstanceOf(CourseException.class)
                 .satisfies(ex -> {
                     CourseException ce = (CourseException) ex;
                     assertThat(ce.getCode()).isEqualTo(CourseErrorCode.AI_RATE_LIMITED);
                     assertThat(ce.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
                 });
-
-        assertThat(existingStage.getDeletedAt()).isNull();
         verify(courseRepository, never()).save(any());
     }
 
@@ -810,6 +832,51 @@ class CourseAiServiceTest {
         assertThat(analysis.weakAreas().get(0).questionNumbers()).containsExactly(1);
         assertThat(analysis.weakAreas().get(0).suggestedLessonId()).isEqualTo("les-1");
         verify(essayBank).saveWeaknessAnalysis(eq("u-1"), eq("c-1"), eq("essay-att-1"), eq(analysis));
+    }
+
+    @Test
+    void repairLatexJsonEscapesPreservesSingleBackslashLatexCommandsAndRealNewlines() throws Exception {
+        String rawAiJson = """
+                {
+                  "formula": "$\\eta : V \\times V \\to \\mathbb{R}$, $\\eta(\\alpha u_1 + \\beta u_2, v)$, $\\eta(u,u) \\ge 0$, $\\eta_1(x,y) \\neq \\eta_1(y,x)$, $u = \\sum x_i e_i$, $0 \\Leftrightarrow u = 0$, $\\frac{1}{2}$",
+                  "matrix": "$$\\begin{pmatrix} 4 & -2 \\\\ -2 & 2 \\end{pmatrix}$$",
+                  "multiline": "Dòng 1\\nDòng 2\\tCột 2"
+                }
+                """;
+        // Simulate LLM emitting single-backslash LaTeX (turning double backslashes into single backslashes)
+        String sloppySingleBackslashJson = rawAiJson
+                .replace("\\\\eta", "\\eta")
+                .replace("\\\\times", "\\times")
+                .replace("\\\\to", "\\to")
+                .replace("\\\\mathbb", "\\mathbb")
+                .replace("\\\\alpha", "\\alpha")
+                .replace("\\\\beta", "\\beta")
+                .replace("\\\\ge", "\\ge")
+                .replace("\\\\neq", "\\neq")
+                .replace("\\\\sum", "\\sum")
+                .replace("\\\\Leftrightarrow", "\\Leftrightarrow")
+                .replace("\\\\frac", "\\frac")
+                .replace("\\\\begin", "\\begin")
+                .replace("\\\\end", "\\end");
+
+        String repaired = CourseAiService.repairLatexJsonEscapes(sloppySingleBackslashJson);
+        com.fasterxml.jackson.databind.JsonNode node = new ObjectMapper().readTree(repaired);
+
+        String formula = node.path("formula").asText();
+        assertThat(formula).contains("\\eta : V \\times V \\to \\mathbb{R}");
+        assertThat(formula).contains("\\alpha u_1 + \\beta u_2");
+        assertThat(formula).contains("\\ge 0");
+        assertThat(formula).contains("\\neq \\eta_1");
+        assertThat(formula).contains("\\sum x_i e_i");
+        assertThat(formula).contains("\\Leftrightarrow u = 0");
+        assertThat(formula).contains("\\frac{1}{2}");
+
+        String matrix = node.path("matrix").asText();
+        assertThat(matrix).contains("\\begin{pmatrix}");
+        assertThat(matrix).contains("\\end{pmatrix}");
+
+        String multiline = node.path("multiline").asText();
+        assertThat(multiline).isEqualTo("Dòng 1\nDòng 2\tCột 2");
     }
 
     @Test

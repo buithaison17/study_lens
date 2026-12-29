@@ -2,6 +2,7 @@ package com.studylens.common.config;
 
 import java.util.List;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
 
 @ConfigurationProperties(prefix = "app")
 public record AppProperties(
@@ -34,7 +35,16 @@ public record AppProperties(
             String apiKey,
             String baseUrl,
             String model,
-            int timeoutSeconds) {}
+            int timeoutSeconds,
+            String reasoningEffort) {
+
+        @ConstructorBinding
+        public OpenAi {}
+
+        public OpenAi(String apiKey, String baseUrl, String model, int timeoutSeconds) {
+            this(apiKey, baseUrl, model, timeoutSeconds, null);
+        }
+    }
 
     public record Upload(
             long maxFileSizeBytes,

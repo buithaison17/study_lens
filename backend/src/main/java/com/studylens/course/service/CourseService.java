@@ -199,7 +199,9 @@ public class CourseService {
                                         LessonMastery.UNRATED,
                                         l.getSections(),
                                         l.getConcepts(),
-                                        l.getExamTraps()))
+                                        l.getExamTraps(),
+                                        l.getObjective(),
+                                        l.getFocusKeywords()))
                                 .toList();
                 clonedStages.add(new StudyStage(
                         newId("stg"),

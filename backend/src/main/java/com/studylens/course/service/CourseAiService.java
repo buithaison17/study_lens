@@ -58,13 +58,13 @@ public class CourseAiService {
 
     private static final Logger log = LoggerFactory.getLogger(CourseAiService.class);
 
-    private static final int LONG_DOCUMENT_THRESHOLD_CHARS = 12_000;
+    private static final int LONG_DOCUMENT_THRESHOLD_CHARS = 16_000;
     private static final int LESSON_DETAIL_CONTEXT_CHARS = 14_000;
     private static final int QUIZ_ESSAY_CONTEXT_CHARS = 16_000;
     private static final int TUTOR_CONTEXT_CHARS = 14_000;
     private static final int MAX_ROADMAP_STAGES = 5;
     private static final int MAX_LESSONS_PER_STAGE = 3;
-    private static final int MAX_PARALLEL_AI_CALLS = 3;
+    private static final int MAX_PARALLEL_AI_CALLS = 5;
     private static final int QUIZ_BATCH_THRESHOLD = 12;
     private static final int QUIZ_BATCH_SIZE = 10;
 
@@ -99,8 +99,7 @@ public class CourseAiService {
         this.objectMapper = objectMapper;
         this.lenientObjectMapper = objectMapper.copy()
                 .enable(JsonReadFeature.ALLOW_TRAILING_COMMA.mappedFeature())
-                .enable(JsonReadFeature.ALLOW_UNESCAPED_CONTROL_CHARS.mappedFeature())
-                .enable(JsonReadFeature.ALLOW_BACKSLASH_ESCAPING_ANY_CHARACTER.mappedFeature());
+                .enable(JsonReadFeature.ALLOW_UNESCAPED_CONTROL_CHARS.mappedFeature());
         this.documentChunker = documentChunker;
         this.quizBankService = quizBankService;
         this.essayBankService = essayBankService;
@@ -158,67 +157,41 @@ public class CourseAiService {
         ProgressTracker progress = new ProgressTracker(progressListener);
         progress.emit(5, "chunking", "Đang đọc và chia nhỏ tài liệu khóa học…", 0, 1);
 
-        String effectiveSyllabus = (request != null && request.syllabusText() != null && !request.syllabusText().isBlank())
-                ? request.syllabusText().trim()
-                : course.getSyllabusText();
+        String effectiveSyllabus = (request != null && request.syllabusText() != null
+                && !request.syllabusText().isBlank())
+                        ? request.syllabusText().trim()
+                        : course.getSyllabusText();
 
         List<DocumentChunk> chunks = documentChunker.chunkDocuments(effectiveSyllabus, activeDocs);
         String outlineContext = buildRoadmapOutlineContext(course, chunks, progress);
 
-        progress.emit(28, "outline", "AI đang thiết kế khung lộ trình và danh sách bài học…", 0, 1);
+        progress.emit(65, "outline", "AI đang thiết kế khung chặng học và danh sách bài học…", 0, 1);
         JsonNode outlineRoot = generateOutlineWithRetry(course.getName(), outlineContext);
         String summary = outlineRoot.path("summary")
-                .asText("AI đã tạo lộ trình học chi tiết cho môn " + course.getName() + ".");
+                .asText("AI đã tạo khung lộ trình học cho môn " + course.getName() + ".");
         JsonNode stagesNode = outlineRoot.path("stages");
 
         List<StageOutlinePlan> stagePlans = parseStageOutlinePlans(stagesNode);
-        List<LessonGenerationTask> lessonTasks = new ArrayList<>();
-        for (int sIdx = 0; sIdx < stagePlans.size(); sIdx++) {
-            StageOutlinePlan stagePlan = stagePlans.get(sIdx);
-            for (LessonOutlinePlan lessonPlan : stagePlan.lessons()) {
-                lessonTasks.add(new LessonGenerationTask(sIdx, stagePlan, lessonPlan));
-            }
-        }
-
-        int totalLessons = lessonTasks.size();
-        progress.emit(
-                35,
-                "lessons",
-                String.format("Đã dựng khung %d chặng (%d bài học). Đang biên soạn chi tiết từng bài…",
-                        stagePlans.size(), totalLessons),
-                0,
-                totalLessons);
-
-        AtomicInteger completedLessons = new AtomicInteger(0);
-        List<StageLesson> generatedLessons = runInParallel(
-                lessonTasks,
-                task -> {
-                    StageLesson lesson = generateLessonDetailWithRetry(course, chunks, task);
-                    int done = completedLessons.incrementAndGet();
-                    int pct = 35 + (int) Math.round(60.0 * done / Math.max(1, totalLessons));
-                    progress.emit(
-                            Math.min(95, pct),
-                            "lessons",
-                            String.format("Đã biên soạn xong bài %d/%d: %s", done, totalLessons, task.lessonPlan().title()),
-                            done,
-                            totalLessons);
-                    return lesson;
-                });
-
-        List<List<StageLesson>> lessonsByStage = new ArrayList<>(stagePlans.size());
-        for (int i = 0; i < stagePlans.size(); i++) {
-            lessonsByStage.add(new ArrayList<>());
-        }
-        for (int i = 0; i < lessonTasks.size(); i++) {
-            lessonsByStage.get(lessonTasks.get(i).stageIndex()).add(generatedLessons.get(i));
-        }
+        int totalLessons = stagePlans.stream().mapToInt(p -> p.lessons().size()).sum();
 
         List<StudyStage> generatedStages = new ArrayList<>(stagePlans.size());
-        for (int sIdx = 0; sIdx < stagePlans.size(); sIdx++) {
-            StageOutlinePlan plan = stagePlans.get(sIdx);
+        for (StageOutlinePlan plan : stagePlans) {
             List<StudyStage.StageChecklistItem> keyPoints = new ArrayList<>();
             for (String kp : plan.keyPoints()) {
                 keyPoints.add(new StudyStage.StageChecklistItem(CourseService.newId("kp"), kp, false));
+            }
+            List<StageLesson> skeletonLessons = new ArrayList<>(plan.lessons().size());
+            for (LessonOutlinePlan lp : plan.lessons()) {
+                skeletonLessons.add(new StageLesson(
+                        CourseService.newId("les"),
+                        lp.title(),
+                        lp.estimatedMinutes(),
+                        LessonMastery.UNRATED,
+                        List.of(),
+                        List.of(),
+                        List.of(),
+                        lp.objective(),
+                        lp.focusKeywords()));
             }
             generatedStages.add(new StudyStage(
                     CourseService.newId("stg"),
@@ -227,10 +200,10 @@ public class CourseAiService {
                     plan.summary(),
                     plan.estimatedMinutes(),
                     keyPoints,
-                    lessonsByStage.get(sIdx)));
+                    skeletonLessons));
         }
 
-        progress.emit(98, "saving", "Đang lưu lộ trình học vào khóa học…", totalLessons, totalLessons);
+        progress.emit(92, "saving", "Đang lưu khung lộ trình vào khóa học…", totalLessons, totalLessons);
 
         if (effectiveSyllabus != null && !effectiveSyllabus.isBlank()) {
             course.setSyllabusText(effectiveSyllabus);
@@ -257,8 +230,85 @@ public class CourseAiService {
 
         Course saved = courseRepository.save(course);
         courseService.recordTodayActivity(userId);
-        progress.emit(100, "complete", "Hoàn tất tạo lộ trình học chi tiết!", totalLessons, totalLessons);
+        progress.emit(100, "complete", "Hoàn tất tạo khung lộ trình học!", totalLessons, totalLessons);
         return new GenerateRoadmapResponse(CourseResponse.from(saved), summary);
+    }
+
+    public CourseResponse generateLessonContent(
+            String userId,
+            String courseId,
+            String stageId,
+            String lessonId,
+            boolean force) {
+        Course course = courseService.findOwnedCourse(userId, courseId);
+        StudyStage targetStage = null;
+        if (course.getStages() != null) {
+            for (StudyStage st : course.getStages()) {
+                if (st.getDeletedAt() == null && stageId.equals(st.getId())) {
+                    targetStage = st;
+                    break;
+                }
+            }
+        }
+        if (targetStage == null) {
+            throw new CourseException(
+                    CourseErrorCode.STAGE_NOT_FOUND,
+                    HttpStatus.NOT_FOUND,
+                    "Không tìm thấy chặng học trong khóa học này.");
+        }
+
+        StageLesson targetLesson = null;
+        if (targetStage.getLessons() != null) {
+            for (StageLesson l : targetStage.getLessons()) {
+                if (lessonId.equals(l.getId())) {
+                    targetLesson = l;
+                    break;
+                }
+            }
+        }
+        if (targetLesson == null) {
+            throw new CourseException(
+                    CourseErrorCode.LESSON_NOT_FOUND,
+                    HttpStatus.NOT_FOUND,
+                    "Không tìm thấy bài học trong chặng này.");
+        }
+
+        if (!force && targetLesson.getSections() != null && !targetLesson.getSections().isEmpty()) {
+            return CourseResponse.from(course);
+        }
+
+        List<DocumentChunk> chunks = documentChunker.chunkDocuments(
+                course.getSyllabusText(), activeDocuments(course));
+        String objective = (targetLesson.getObjective() != null && !targetLesson.getObjective().isBlank())
+                ? targetLesson.getObjective()
+                : (targetStage.getSummary() != null ? targetStage.getSummary() : targetLesson.getTitle());
+        List<String> focusKeywords = (targetLesson.getFocusKeywords() != null && !targetLesson.getFocusKeywords().isEmpty())
+                ? targetLesson.getFocusKeywords()
+                : List.of(targetLesson.getTitle(), targetStage.getTitle());
+
+        LessonOutlinePlan lessonPlan = new LessonOutlinePlan(
+                targetLesson.getTitle(),
+                objective,
+                targetLesson.getEstimatedMinutes(),
+                focusKeywords);
+        StageOutlinePlan stagePlan = new StageOutlinePlan(
+                targetStage.getTitle(),
+                targetStage.getSummary() != null ? targetStage.getSummary() : "",
+                targetStage.getEstimatedMinutes() != null ? targetStage.getEstimatedMinutes() : 45,
+                List.of(),
+                List.of(targetStage.getTitle()),
+                List.of(lessonPlan));
+
+        StageLesson generated = generateLessonDetailWithRetry(
+                course, chunks, new LessonGenerationTask(0, stagePlan, lessonPlan));
+
+        targetLesson.setSections(generated.getSections());
+        targetLesson.setConcepts(generated.getConcepts());
+        targetLesson.setExamTraps(generated.getExamTraps());
+
+        Course saved = courseRepository.save(course);
+        courseService.recordTodayActivity(userId);
+        return CourseResponse.from(saved);
     }
 
     public List<GeneratedQuizQuestion> generateQuiz(
@@ -301,6 +351,7 @@ public class CourseAiService {
             String systemPrompt = """
                     Bạn là chuyên gia ra đề trắc nghiệm đại học của StudyLens.
                     Sinh đúng số lượng câu hỏi trắc nghiệm 4 lựa chọn (options có đúng 4 phần tử), chỉ 1 đáp án đúng (correctIndex từ 0 đến 3) kèm giải thích súc tích bằng tiếng Việt.
+                    Với môn Toán/Lý/Hóa/Kỹ thuật, luôn viết mọi công thức, ma trận, tích phân, phân số, chỉ số bằng LaTeX chuẩn bọc trong $...$ hoặc $$...$$ (ví dụ: $\\det A = (\\lambda+3)(\\lambda-1)^3$, $A = \\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\end{pmatrix}$); tuyệt đối không viết text thô kiểu [[1,2],[3,4]] hay sqrt(...).
                     """;
             String scopeLine = effectiveLessonTitle != null
                     ? String.format("Chặng: %s%nBài học cụ thể: %s", request.stageTitle(), effectiveLessonTitle)
@@ -346,9 +397,11 @@ public class CourseAiService {
                     for (JsonNode q : questionsNode) {
                         String promptText = q.path("prompt").asText("");
                         String norm = QuizBankService.normalizePrompt(promptText);
-                        if (norm.isEmpty() || !generatedNorms.add(norm)) continue;
+                        if (norm.isEmpty() || !generatedNorms.add(norm))
+                            continue;
                         List<String> options = readStringList(q.path("options"));
-                        int correctIdx = Math.max(0, Math.min(q.path("correctIndex").asInt(0), Math.max(0, options.size() - 1)));
+                        int correctIdx = Math.max(0,
+                                Math.min(q.path("correctIndex").asInt(0), Math.max(0, options.size() - 1)));
                         GeneratedQuizQuestion item = new GeneratedQuizQuestion(
                                 CourseService.newId("q"),
                                 promptText,
@@ -363,7 +416,8 @@ public class CourseAiService {
 
             if (quizBankService != null && !generatedByAi.isEmpty()) {
                 quizBankService.saveGeneratedQuestions(
-                        userId, course, request.stageTitle(), effectiveLessonTitle, request.difficulty(), generatedByAi);
+                        userId, course, request.stageTitle(), effectiveLessonTitle, request.difficulty(),
+                        generatedByAi);
             }
         }
 
@@ -375,7 +429,8 @@ public class CourseAiService {
             }
         }
         for (GeneratedQuizQuestion q : generatedByAi) {
-            if (combined.size() >= request.count()) break;
+            if (combined.size() >= request.count())
+                break;
             if (seenPrompts.add(QuizBankService.normalizePrompt(q.prompt()))) {
                 combined.add(q);
             }
@@ -423,13 +478,13 @@ public class CourseAiService {
                 .collect(Collectors.toCollection(LinkedHashSet::new));
 
         String systemPrompt = """
-                Bạn là gia sư đại học của StudyLens chuyên chẩn đoán lỗ hổng kiến thức từ các câu trắc nghiệm làm sai.
-                Trả về JSON tiếng Việt đúng schema:
-                - summary: 1-2 câu tóm tắt ngắn gọn bức tranh tổng thể các điểm còn yếu của học viên.
-                - weakAreas: gom các câu sai có liên quan thành 1 đến 4 mảng kiến thức yếu (không lặp máy móc từng câu nếu chung 1 mảng). Mỗi mảng gồm:
-                  + topic: tên khái niệm / mảng kiến thức còn yếu.
-                  + whyMistaken: chỉ rõ lý do học viên dễ nhầm dựa trên đáp án sai họ đã chọn (hoặc việc bỏ trống).
-                  + studyAction: hướng dẫn ôn tập cụ thể, súc tích (có thể dùng công thức LaTeX $...$ nếu là môn Toán/Kỹ thuật).
+                Bạn là gia sư đại học của StudyLens chuyên chỉ ra các mảng kiến thức yếu cần bổ sung từ các câu trắc nghiệm làm sai.
+                Trả về JSON tiếng Việt đúng schema (ngắn gọn, KHÔNG giải chi tiết từng câu vì phần giải thích đã hiển thị riêng ở mỗi câu):
+                - summary: 1 câu ngắn gọn nêu tổng quan các mảng kiến thức học viên còn yếu cần ôn lại.
+                - weakAreas: gom các câu sai liên quan thành 1 đến 4 mảng kiến thức yếu. Mỗi mảng gồm:
+                  + topic: tên khái niệm / mảng kiến thức còn yếu cần bổ sung (rõ ràng, súc tích).
+                  + whyMistaken: 1 ý rất ngắn gọn nêu điểm yếu khái quát (không giải bài tập chi tiết).
+                  + studyAction: 1 ý rất ngắn gọn nêu phần kiến thức nên ôn lại.
                   + questionNumbers: danh sách số thứ tự câu sai thuộc mảng kiến thức này (chỉ lấy từ các số câu được cung cấp).
                   + suggestedStageId, suggestedLessonId, suggestedLessonTitle: chọn ĐÚNG mã chặng & bài học phù hợp nhất trong mục lục khóa học bên dưới; nếu không có bài nào phù hợp hãy để chuỗi rỗng "".
                 """;
@@ -481,7 +536,8 @@ public class CourseAiService {
         Map<String, String> lessonTitles = new LinkedHashMap<>();
         if (course.getStages() != null) {
             for (StudyStage stage : course.getStages()) {
-                if (stage.getDeletedAt() != null || stage.getId() == null) continue;
+                if (stage.getDeletedAt() != null || stage.getId() == null)
+                    continue;
                 activeStages.put(stage.getId(), stage);
                 if (stage.getLessons() != null) {
                     for (StageLesson lesson : stage.getLessons()) {
@@ -497,7 +553,8 @@ public class CourseAiService {
         List<CompletedQuizRecord.WeakKnowledgeArea> result = new ArrayList<>();
         for (JsonNode node : areasNode) {
             String topic = node.path("topic").asText("").trim();
-            if (topic.isEmpty()) continue;
+            if (topic.isEmpty())
+                continue;
 
             List<Integer> qNums = new ArrayList<>();
             Set<Integer> dedup = new LinkedHashSet<>();
@@ -539,11 +596,15 @@ public class CourseAiService {
     }
 
     private static StageLesson findStageLesson(Course course, String stageId, String lessonId) {
-        if (lessonId == null || lessonId.isBlank() || course.getStages() == null) return null;
+        if (lessonId == null || lessonId.isBlank() || course.getStages() == null)
+            return null;
         for (StudyStage stage : course.getStages()) {
-            if (stage.getDeletedAt() != null) continue;
-            if (stageId != null && !stageId.isBlank() && !stageId.equals(stage.getId())) continue;
-            if (stage.getLessons() == null) continue;
+            if (stage.getDeletedAt() != null)
+                continue;
+            if (stageId != null && !stageId.isBlank() && !stageId.equals(stage.getId()))
+                continue;
+            if (stage.getLessons() == null)
+                continue;
             for (StageLesson lesson : stage.getLessons()) {
                 if (lessonId.equals(lesson.getId())) {
                     return lesson;
@@ -554,7 +615,8 @@ public class CourseAiService {
     }
 
     private static String buildLessonQuizContext(StageLesson lesson) {
-        if (lesson == null) return "";
+        if (lesson == null)
+            return "";
         StringBuilder sb = new StringBuilder("Bài học: ").append(lesson.getTitle()).append('\n');
         if (lesson.getSections() != null) {
             for (StageLesson.LessonSection sec : lesson.getSections()) {
@@ -564,10 +626,12 @@ public class CourseAiService {
                 if (sec.paragraphs() != null) {
                     for (String p : sec.paragraphs()) {
                         sb.append(p).append('\n');
-                        if (sb.length() > 6_000) break;
+                        if (sb.length() > 6_000)
+                            break;
                     }
                 }
-                if (sb.length() > 6_000) break;
+                if (sb.length() > 6_000)
+                    break;
             }
         }
         if (lesson.getConcepts() != null && sb.length() <= 6_000) {
@@ -627,6 +691,7 @@ public class CourseAiService {
                     Bạn là giảng viên ra đề tự luận đại học của StudyLens.
                     Sinh đúng số lượng bài tập tự luận bằng tiếng Việt theo phong cách yêu cầu (analysis: phân tích, compare: so sánh, case: tình huống thực tế).
                     Mỗi bài cần đề bài rõ ràng, gợi ý dàn ý 3 phần (structureHint) và 3 đến 5 tiêu chí chấm điểm cụ thể (rubricPoints).
+                    Với môn Toán/Lý/Hóa/Kỹ thuật, luôn viết công thức, ma trận, tích phân, phân số bằng LaTeX chuẩn bọc trong $...$ hoặc $$...$$; không viết ma trận kiểu [[1,2],[3,4]] hay sqrt(...) dạng text thô.
                     """;
             String scopeLine = effectiveLessonTitle != null
                     ? String.format("Chặng: %s%nBài học cụ thể: %s", request.stageTitle(), effectiveLessonTitle)
@@ -651,7 +716,8 @@ public class CourseAiService {
                 for (JsonNode item : itemsNode) {
                     generatedByAi.add(new GeneratedEssayExercise(
                             CourseService.newId("essay"),
-                            item.path("topicTitle").asText(effectiveLessonTitle != null ? effectiveLessonTitle : request.stageTitle()),
+                            item.path("topicTitle")
+                                    .asText(effectiveLessonTitle != null ? effectiveLessonTitle : request.stageTitle()),
                             item.path("prompt").asText(""),
                             item.path("structureHint").asText(""),
                             readStringList(item.path("rubricPoints"))));
@@ -672,7 +738,8 @@ public class CourseAiService {
             }
         }
         for (GeneratedEssayExercise ex : generatedByAi) {
-            if (combined.size() >= request.count()) break;
+            if (combined.size() >= request.count())
+                break;
             if (seenPrompts.add(QuizBankService.normalizePrompt(ex.prompt()))) {
                 combined.add(ex);
             }
@@ -720,13 +787,13 @@ public class CourseAiService {
                 .collect(Collectors.toCollection(LinkedHashSet::new));
 
         String systemPrompt = """
-                Bạn là gia sư đại học của StudyLens chuyên chẩn đoán lỗ hổng kiến thức từ bài làm tự luận của học viên.
-                Trả về JSON tiếng Việt đúng schema:
-                - summary: 1-2 câu tóm tắt ngắn gọn các lỗ hổng chính trong bài tự luận.
+                Bạn là gia sư đại học của StudyLens chuyên chỉ ra các mảng kiến thức yếu cần bổ sung từ bài làm tự luận.
+                Trả về JSON tiếng Việt đúng schema (ngắn gọn, KHÔNG giải chi tiết từng câu vì nhận xét và hướng dẫn chi tiết đã hiển thị riêng ở mỗi câu):
+                - summary: 1 câu ngắn gọn nêu tổng quan các mảng kiến thức học viên còn yếu cần ôn lại.
                 - weakAreas: gom thành 1 đến 4 mảng kiến thức yếu. Mỗi mảng gồm:
-                  + topic: tên khái niệm / mảng kiến thức còn yếu.
-                  + whyMistaken: chỉ rõ phần học viên viết thiếu, sai bản chất hoặc bỏ trống.
-                  + studyAction: hướng dẫn ôn tập và cách bổ sung lập luận/ví dụ cụ thể (có thể dùng LaTeX $...$).
+                  + topic: tên khái niệm / mảng kiến thức còn yếu cần bổ sung (rõ ràng, súc tích).
+                  + whyMistaken: 1 ý rất ngắn gọn nêu lỗ hổng khái quát (không giải lại chi tiết từng câu).
+                  + studyAction: 1 ý rất ngắn gọn nêu nội dung lý thuyết cần ôn bổ sung.
                   + questionNumbers: danh sách số thứ tự câu tự luận thuộc mảng kiến thức này.
                   + suggestedStageId, suggestedLessonId, suggestedLessonTitle: chọn ĐÚNG mã chặng & bài học phù hợp nhất trong mục lục khóa học bên dưới; nếu không có bài nào phù hợp hãy để chuỗi rỗng "".
                 """;
@@ -740,7 +807,8 @@ public class CourseAiService {
         appendRoadmapDirectory(sb, course);
         sb.append("\nDanh sách các câu tự luận học viên cần cải thiện:\n");
         for (WeakEssayItem item : request.weakItems()) {
-            sb.append("- Câu ").append(item.questionNumber()).append(" (điểm ").append(item.scorePercent()).append("%): ")
+            sb.append("- Câu ").append(item.questionNumber()).append(" (điểm ").append(item.scorePercent())
+                    .append("%): ")
                     .append(item.prompt()).append('\n');
             sb.append("  Bài viết học viên: ")
                     .append(item.draft() == null || item.draft().isBlank() ? "(Bỏ trống)" : item.draft().trim())
@@ -780,7 +848,8 @@ public class CourseAiService {
         boolean hasRoadmap = false;
         if (course.getStages() != null) {
             for (StudyStage stage : course.getStages()) {
-                if (stage.getDeletedAt() != null) continue;
+                if (stage.getDeletedAt() != null)
+                    continue;
                 hasRoadmap = true;
                 sb.append("- Stage [id=").append(stage.getId()).append("]: ").append(stage.getTitle()).append('\n');
                 if (stage.getLessons() != null) {
@@ -792,7 +861,8 @@ public class CourseAiService {
             }
         }
         if (!hasRoadmap) {
-            sb.append("(Chưa có lộ trình bài học — để trống suggestedStageId, suggestedLessonId, suggestedLessonTitle)\n");
+            sb.append(
+                    "(Chưa có lộ trình bài học — để trống suggestedStageId, suggestedLessonId, suggestedLessonTitle)\n");
         }
     }
 
@@ -851,8 +921,8 @@ public class CourseAiService {
 
         String systemPrompt = """
                 Bạn là giảng viên chấm bài tự luận của StudyLens.
-                Đánh giá công tâm bài làm sinh viên dựa trên đề bài và khung chấm điểm (rubricPoints).
-                Trả về JSON tiếng Việt: passed (true nếu đạt >= 60%), scorePercent (0..100), feedback súc tích, missingPoints (các ý còn thiếu) và suggestedImprovements (gợi ý cải thiện cụ thể).
+                Đánh giá công tâm bài làm sinh viên dựa trên đề bài và khung chấm điểm (rubricPoints), đồng thời giải thích chi tiết lời giải đúng cho riêng câu hỏi này.
+                Trả về JSON tiếng Việt: passed (true nếu đạt >= 60%), scorePercent (0..100), feedback (nhận xét chi tiết bài làm của sinh viên), missingPoints (các ý quan trọng còn thiếu) và suggestedImprovements (hướng dẫn giải / các bước lập luận chi tiết cho câu này; với môn Toán/Kỹ thuật luôn dùng LaTeX chuẩn $...$ hoặc $$...$$).
                 """;
         String userPrompt = String.format(
                 "Môn học: %s%nĐề bài: %s%nKhung chấm điểm:%n- %s%n%nBài làm của sinh viên:%n%s",
@@ -894,12 +964,14 @@ public class CourseAiService {
                 Bạn là AI Trợ giảng học thuật của StudyLens.
                 Hãy giải đáp câu hỏi của sinh viên bằng tiếng Việt rõ ràng, chính xác, có cấu trúc ngắn gọn và lấy ví dụ minh họa sát với tài liệu khóa học.
                 Nếu tài liệu không đề cập trực tiếp, hãy giải thích bằng kiến thức chuẩn của môn học và nêu rõ điều đó.
+                Với mọi biểu thức toán học, luôn dùng LaTeX chuẩn bọc trong $...$ (cùng dòng) hoặc $$...$$ (khối công thức, ma trận \\begin{pmatrix}...\\end{pmatrix}); không dùng text thô kiểu [[1,2],[3,4]] hay sqrt(...).
                 """;
 
         List<Map<String, String>> messages = new ArrayList<>();
         messages.add(Map.of(
                 "role", "user",
-                "content", "Ngữ cảnh khóa học \"" + course.getName() + "\":\n" + focusContext + "\n" + materialContext));
+                "content",
+                "Ngữ cảnh khóa học \"" + course.getName() + "\":\n" + focusContext + "\n" + materialContext));
 
         if (request.history() != null) {
             int start = Math.max(0, request.history().size() - 8);
@@ -967,23 +1039,11 @@ public class CourseAiService {
         }
 
         String mapSystemPrompt = """
-                Bạn là trợ lý học thuật chuyên nghiệp, có nhiệm vụ phân tích và hệ thống hóa chi tiết tài liệu ôn thi đại học bằng tiếng Việt.
-
-                NHIỆM VỤ:
-                Đọc kỹ đoạn tài liệu được cung cấp và trích xuất đầy đủ, chính xác mọi kiến thức quan trọng dưới dạng gạch đầu dòng có cấu trúc rõ ràng, đảm bảo không bỏ sót các chi tiết cốt lõi phục vụ cho việc ôn thi.
-
-                CẤU TRÚC TRÍCH XUẤT:
-                1. Chủ đề chính: Nêu rõ tên chương/mục hoặc nội dung bao quát của đoạn tài liệu.
-                2. Khái niệm & Lý thuyết cốt lõi: Trình bày đầy đủ các định nghĩa, bản chất, đặc điểm, cơ chế hoạt động hoặc phân loại xuất hiện trong bài (giải thích rõ ràng, không chỉ liệt kê tên gọi).
-                3. Công thức, Định lý & Quy tắc (nếu có): Giữ nguyên chính xác công thức, định lý, điều kiện áp dụng và ý nghĩa của từng tham số/biến số.
-                4. Phương pháp & Ví dụ minh họa (nếu có): Tóm lược các bước giải bài, thuật toán, quy trình thực hiện hoặc ví dụ tiêu biểu để dễ hình dung.
-                5. Trọng tâm ôn thi & Lưu ý dễ nhầm lẫn: Chỉ ra các điểm dễ ra câu hỏi trắc nghiệm/tự luận, sự so sánh/khác biệt giữa các khái niệm, các trường hợp ngoại lệ hoặc lỗi sai sinh viên thường gặp.
-
-                QUY TẮC:
-                - Bám sát tuyệt đối nội dung đoạn tài liệu gốc; không suy diễn hay thêm kiến thức bên ngoài.
-                - Độ dài linh hoạt theo mật độ kiến thức của đoạn văn (không cắt xén thông tin quan trọng để ép ngắn).
-                - Dùng tiếng Việt học thuật chuẩn xác; giữ nguyên thuật ngữ tiếng Anh chuyên ngành trong ngoặc đơn nếu có trong tài liệu gốc.
-                - Trình bày bằng các gạch đầu dòng phân cấp rõ ràng, mạch lạc.
+                Bạn là trợ lý học thuật của StudyLens. Tóm tắt súc tích đoạn tài liệu ôn thi đại học bằng tiếng Việt (tối đa ~250 từ) theo gạch đầu dòng:
+                - Chủ đề chính & tên chương/mục.
+                - Các khái niệm, định lý, công thức cốt lõi (giữ đúng thuật ngữ chuyên ngành).
+                - Điểm trọng tâm dễ ra thi hoặc dễ nhầm lẫn.
+                Bám sát tài liệu gốc, không suy diễn hay diễn giải dài dòng.
                 """;
 
         int totalChunks = chunks.size();
@@ -1005,9 +1065,9 @@ public class CourseAiService {
                     mapSystemPrompt,
                     List.of(Map.of("role", "user", "content", chunkPrompt)));
             int done = completedChunks.incrementAndGet();
-            int pct = 8 + (int) Math.round(17.0 * done / Math.max(1, totalChunks));
+            int pct = 15 + (int) Math.round(40.0 * done / Math.max(1, totalChunks));
             progress.emit(
-                    Math.min(25, pct),
+                    Math.min(55, pct),
                     "summarizing",
                     String.format("Đã phân tích phần tài liệu %d/%d", done, totalChunks),
                     done,
@@ -1057,6 +1117,11 @@ public class CourseAiService {
                    - Đầy đủ term, formulaOrRule (định nghĩa chuẩn hoặc công thức/cú pháp), example minh họa rõ ràng, relatedConcepts (1-3 khái niệm liên quan), difficulty ("basic" hoặc "advanced"), commonMistakes (1-2 hiểu nhầm phổ biến).
                 3. examTraps (2 đến 4 bẫy đề thi thực tế):
                    - Đầy đủ trap (tình huống dễ mất điểm), howToAvoid (cách phân tích đúng), relatedTopics, preventionTips (1-2 mẹo kiểm tra nhanh), relatedSectionId (tên mục liên quan trong bài hoặc "").
+                4. QUY TẮC NGÔN NGỮ & CÔNG THỨC TOÁN HỌC (bắt buộc với môn Toán/Lý/Hóa/Kỹ thuật):
+                   - Tuyệt đối chỉ viết tiếng Việt chuẩn (không chèn tiếng Nga, tiếng Trung hay ngôn ngữ khác ngoài thuật ngữ tiếng Anh chuyên ngành).
+                   - Mọi biểu thức toán học, biến có chỉ số trên/dưới, phân số, căn thức, tích phân, định thức, chuẩn, tích vô hướng, ma trận PHẢI viết bằng LaTeX chuẩn bọc trong $...$ (cùng dòng) hoặc $$...$$ (khối công thức/ma trận độc lập), ví dụ: $\\mathbb{R}^2$, $\\langle u, v \\rangle = 2u_1 v_1 + 5u_2 v_2$, $\\|f\\| = \\sqrt{\\int_a^b f(t)^2\\,dt}$, $x_i = \\frac{1}{\\lambda+3}$, $$A = \\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\end{pmatrix}$$.
+                   - Trong chuỗi JSON phải escape dấu gạch chéo ngược thành hai dấu (\\\\frac, \\\\mathbb{R}, \\\\eta, \\\\neq, \\\\begin{pmatrix}) để không mất lệnh LaTeX.
+                   - Tuyệt đối KHÔNG bọc công thức toán trong backtick `...`, KHÔNG viết ma trận kiểu [[1,2],[3,4]], KHÔNG viết sqrt(...), ∫_a^b, x₁, A⁻¹ dưới dạng text thô.
                 """;
 
         String detailUserPrompt = String.format(
@@ -1163,7 +1228,8 @@ public class CourseAiService {
                 for (int j = 0; j < lessonLimit; j++) {
                     JsonNode lNode = lessonsNode.get(j);
                     String lTitle = stripLeadingPrefix(lNode.path("title").asText(""), LESSON_PREFIX_PATTERN);
-                    if (lTitle.isBlank()) continue;
+                    if (lTitle.isBlank())
+                        continue;
                     String objective = lNode.path("objective").asText(stageSummary);
                     int lMinutes = lNode.path("estimatedMinutes").asInt(25);
                     List<String> lKeywords = readStringList(lNode.path("focusKeywords"));
@@ -1187,7 +1253,8 @@ public class CourseAiService {
     }
 
     private static String stripLeadingPrefix(String raw, Pattern pattern) {
-        if (raw == null) return "";
+        if (raw == null)
+            return "";
         String trimmed = raw.trim();
         String stripped = pattern.matcher(trimmed).replaceFirst("").trim();
         return stripped.isEmpty() ? trimmed : stripped;
@@ -1322,12 +1389,115 @@ public class CourseAiService {
                 traps);
     }
 
+    private static final Pattern LATEX_AFTER_N_ESCAPE = Pattern.compile(
+            "^(?:eq|eg|ot(?:in)?|u(?![a-zA-Z])|abla|i(?![a-zA-Z])|leq|geq|less|gtr|subset|supset|mid|parallel|sim|cong|approx|triangle|vdash|Vdash|atural)\\b");
+    private static final Pattern LATEX_AFTER_T_ESCAPE = Pattern.compile(
+            "^(?:imes|ext|heta|au|an|o(?![a-zA-Z])|op|riangle|ilde|frac|iny|hin|hick|herefore|wohead)\\b");
+    private static final Pattern LATEX_AFTER_R_ESCAPE = Pattern.compile(
+            "^(?:ight|ho|angle|ceil|floor|m(?![a-zA-Z])|cases|hd|times)\\b");
+
+    /**
+     * Repairs single-backslash LaTeX commands inside JSON string literals before
+     * Jackson parses them, preventing invalid JSON escapes (\m, \e, \a, \s, \g,
+     * \l, \L, \{, \}) from failing strict parsing or losing backslashes, and
+     * preventing \neq, \frac, \beta, \times, \right from turning into control
+     * characters (\n, \f, \b, \t, \r).
+     */
+    static String repairLatexJsonEscapes(String rawJson) {
+        if (rawJson == null || rawJson.indexOf('\\') < 0) {
+            return rawJson;
+        }
+        StringBuilder out = new StringBuilder(rawJson.length() + 64);
+        boolean inString = false;
+        int len = rawJson.length();
+
+        for (int i = 0; i < len; i++) {
+            char c = rawJson.charAt(i);
+            if (!inString) {
+                if (c == '"') {
+                    inString = true;
+                }
+                out.append(c);
+                continue;
+            }
+
+            if (c == '"') {
+                inString = false;
+                out.append(c);
+                continue;
+            }
+
+            if (c != '\\' || i + 1 >= len) {
+                out.append(c);
+                continue;
+            }
+
+            char next = rawJson.charAt(i + 1);
+            // Already-escaped backslash, quote, or slash -> keep intact
+            if (next == '\\' || next == '"' || next == '/') {
+                out.append('\\').append(next);
+                i++;
+                continue;
+            }
+
+            // Valid 4-hex Unicode escape (backslash + u + 4 hex digits) -> keep intact
+            if (next == 'u' && i + 5 < len && isHex4(rawJson, i + 2)) {
+                out.append(rawJson, i, i + 6);
+                i += 5;
+                continue;
+            }
+
+            // Check JSON control escapes (\b, \f, \n, \r, \t) vs LaTeX commands
+            if (next == 'b' || next == 'f') {
+                if (i + 2 < len && Character.isLetter(rawJson.charAt(i + 2))) {
+                    out.append("\\\\").append(next);
+                    i++;
+                    continue;
+                }
+                out.append('\\').append(next);
+                i++;
+                continue;
+            }
+
+            if (next == 'n' || next == 't' || next == 'r') {
+                String tail = rawJson.substring(i + 2, Math.min(len, i + 16));
+                boolean isLatex = (next == 'n' && LATEX_AFTER_N_ESCAPE.matcher(tail).find())
+                        || (next == 't' && LATEX_AFTER_T_ESCAPE.matcher(tail).find())
+                        || (next == 'r' && LATEX_AFTER_R_ESCAPE.matcher(tail).find());
+                if (isLatex) {
+                    out.append("\\\\").append(next);
+                } else {
+                    out.append('\\').append(next);
+                }
+                i++;
+                continue;
+            }
+
+            // Any other \X inside a JSON string (e.g. \mathbb, \eta, \alpha, \sum, \ge, \le,
+            // \Leftrightarrow, \{, \}, \(, \), \[, \], \,) is NOT a valid JSON escape -> double it
+            out.append("\\\\").append(next);
+            i++;
+        }
+        return out.toString();
+    }
+
+    private static boolean isHex4(String s, int start) {
+        for (int k = start; k < start + 4; k++) {
+            char ch = s.charAt(k);
+            boolean hex = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F');
+            if (!hex)
+                return false;
+        }
+        return true;
+    }
+
     private JsonNode parseJson(String rawJson) {
+        String repaired = repairLatexJsonEscapes(rawJson);
         try {
-            return objectMapper.readTree(rawJson);
+            return objectMapper.readTree(repaired);
         } catch (JsonProcessingException strictEx) {
             try {
-                return lenientObjectMapper.readTree(rawJson);
+                return lenientObjectMapper.readTree(repaired);
             } catch (JsonProcessingException lenientEx) {
                 String preview = rawJson == null ? "null"
                         : rawJson.substring(0, Math.min(200, rawJson.length())).replace('\n', ' ');
@@ -1349,7 +1519,8 @@ public class CourseAiService {
         }
 
         synchronized void emit(int percent, String phase, String message, int completedSteps, int totalSteps) {
-            if (listener == null) return;
+            if (listener == null)
+                return;
             int clamped = Math.max(0, Math.min(100, percent));
             int monotonic = Math.max(maxPercent.get(), clamped);
             maxPercent.set(monotonic);
@@ -1372,7 +1543,8 @@ public class CourseAiService {
             String title,
             String objective,
             int estimatedMinutes,
-            List<String> focusKeywords) {}
+            List<String> focusKeywords) {
+    }
 
     private record StageOutlinePlan(
             String title,
@@ -1380,14 +1552,17 @@ public class CourseAiService {
             int estimatedMinutes,
             List<String> keyPoints,
             List<String> focusKeywords,
-            List<LessonOutlinePlan> lessons) {}
+            List<LessonOutlinePlan> lessons) {
+    }
 
     private record LessonGenerationTask(
             int stageIndex,
             StageOutlinePlan stagePlan,
-            LessonOutlinePlan lessonPlan) {}
+            LessonOutlinePlan lessonPlan) {
+    }
 
-    // --- OpenAI Strict JSON Schemas (additionalProperties: false, all properties required) ---
+    // --- OpenAI Strict JSON Schemas (additionalProperties: false, all properties
+    // required) ---
 
     private static Map<String, Object> strType() {
         return Map.of("type", "string");

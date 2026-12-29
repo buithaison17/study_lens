@@ -291,3 +291,49 @@
     transform: none;
   }
 }
+
+/* KaTeX math rendering — restore currentColor rules over Tailwind base border reset */
+.katex,
+.katex * {
+  border-color: currentColor;
+}
+
+.katex {
+  font-size: 1.06em;
+  line-height: 1.2;
+  text-indent: 0;
+}
+
+.katex-inline {
+  display: inline;
+  padding-inline: 0.1em;
+}
+
+.katex-inline .katex {
+  max-width: 100%;
+}
+
+.katex-inline .katex .mtable {
+  margin-block: 0.2rem;
+}
+
+.katex-block .katex {
+  font-size: 1.15em;
+}
+
+.katex-display {
+  margin: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-block: 0.15rem;
+}
+
+/* Prevent nested boxed equation styling inside dedicated formula callout panels */
+.formula-surface .katex-block {
+  margin-block: 0.25rem;
+  border: 0;
+  background-color: transparent;
+  padding-inline: 0;
+  padding-block: 0.25rem;
+  color: inherit;
+}

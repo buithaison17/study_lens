@@ -786,11 +786,13 @@ export function EssayTakePage() {
                     </div>
                   ) : weaknessAnalysis ? (
                     <div className="flex flex-col gap-3">
-                      <p className="rounded-xl bg-card/85 px-3.5 py-2.5 text-sm leading-relaxed text-foreground">
-                        <InlineRichText text={weaknessAnalysis.summary} />
-                      </p>
+                      {weaknessAnalysis.summary ? (
+                        <p className="rounded-xl bg-card/85 px-3.5 py-2.5 text-sm leading-relaxed text-foreground">
+                          <InlineRichText text={weaknessAnalysis.summary} />
+                        </p>
+                      ) : null}
 
-                      <ul className="flex flex-col gap-2.5">
+                      <ul className="flex flex-col gap-2">
                         {weaknessAnalysis.weakAreas.map((area, areaIdx) => {
                           const lessonHref = area.suggestedStageId
                             ? area.suggestedLessonId
@@ -804,76 +806,60 @@ export function EssayTakePage() {
                           return (
                             <li
                               key={`${area.topic}-${areaIdx}`}
-                              className="flex flex-col gap-2 rounded-xl bg-card/95 p-3.5 text-xs"
+                              className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl bg-card/95 px-3.5 py-3"
                             >
-                              <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div className="flex min-w-0 flex-1 flex-col gap-1.5">
                                 <h3 className="text-sm font-semibold text-foreground">
                                   <InlineRichText text={area.topic} />
                                 </h3>
-                                {area.questionNumbers.length > 0 ? (
-                                  <div className="flex flex-wrap items-center gap-1.5">
-                                    {area.questionNumbers.map((num) => (
-                                      <Button
-                                        key={num}
-                                        type="button"
-                                        variant="outline"
-                                        size="xs"
-                                        className="bg-card tabular-nums"
-                                        onClick={() =>
-                                          scrollToQuestion(num - 1)
-                                        }
-                                      >
-                                        Câu {num}
-                                      </Button>
-                                    ))}
+                                {lessonHref ? (
+                                  <div>
+                                    <Link
+                                      to={lessonHref}
+                                      className={cn(
+                                        buttonVariants({
+                                          variant: 'outline',
+                                          size: 'xs',
+                                        }),
+                                        'bg-card font-medium text-primary hover:text-primary',
+                                      )}
+                                    >
+                                      <BookOpenIcon
+                                        data-icon="inline-start"
+                                        aria-hidden="true"
+                                      />
+                                      {lessonLabel
+                                        ? `Ôn lại bài: ${lessonLabel}`
+                                        : 'Ôn lại chặng liên quan'}
+                                    </Link>
                                   </div>
                                 ) : null}
                               </div>
 
-                              {area.whyMistaken ? (
-                                <p className="leading-relaxed text-muted-foreground">
-                                  <span className="font-medium text-foreground">
-                                    Điểm còn thiếu / chưa chặt:{' '}
-                                  </span>
-                                  <InlineRichText text={area.whyMistaken} />
-                                </p>
-                              ) : null}
-
-                              {area.studyAction ? (
-                                <p className="leading-relaxed text-pillar-essay-fg">
-                                  <span className="font-semibold">
-                                    Cần bổ sung:{' '}
-                                  </span>
-                                  <InlineRichText text={area.studyAction} />
-                                </p>
-                              ) : null}
-
-                              {lessonHref ? (
-                                <div className="pt-1">
-                                  <Link
-                                    to={lessonHref}
-                                    className={cn(
-                                      buttonVariants({
-                                        variant: 'outline',
-                                        size: 'xs',
-                                      }),
-                                      'bg-card font-medium text-primary hover:text-primary',
-                                    )}
-                                  >
-                                    <BookOpenIcon
-                                      data-icon="inline-start"
-                                      aria-hidden="true"
-                                    />
-                                    {lessonLabel
-                                      ? `Ôn lại bài: ${lessonLabel}`
-                                      : 'Ôn lại chặng liên quan'}
-                                  </Link>
+                              {area.questionNumbers.length > 0 ? (
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {area.questionNumbers.map((num) => (
+                                    <Button
+                                      key={num}
+                                      type="button"
+                                      variant="outline"
+                                      size="xs"
+                                      className="bg-card tabular-nums"
+                                      onClick={() => scrollToQuestion(num - 1)}
+                                    >
+                                      Câu {num}
+                                    </Button>
+                                  ))}
                                 </div>
                               ) : null}
                             </li>
                           )
                         })}
                       </ul>
+
+                      <p className="text-xs text-muted-foreground">
+                        Bấm vào số câu để xem nhận xét và hướng dẫn giải chi tiết ở từng câu bên dưới.
+                      </p>
                     </div>
                   ) : (
                     <>
@@ -898,35 +884,25 @@ export function EssayTakePage() {
                         </div>
                       ) : null}
 
-                      <ul className="flex flex-col gap-2.5">
+                      <div className="flex flex-wrap items-center gap-2 rounded-xl bg-card/90 px-3.5 py-3 text-xs">
+                        <span className="font-medium text-foreground">
+                          Các câu cần xem lại chi tiết:
+                        </span>
                         {needWorkItems.map((item) => (
-                          <li
+                          <Button
                             key={item.questionNumber}
-                            className="flex flex-col justify-between gap-2 rounded-xl bg-card/90 p-3.5 text-xs sm:flex-row sm:items-start"
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            className="bg-card tabular-nums"
+                            onClick={() =>
+                              scrollToQuestion(item.questionNumber - 1)
+                            }
                           >
-                            <div className="flex min-w-0 flex-1 flex-col gap-1">
-                              <span className="font-semibold text-foreground">
-                                Câu {item.questionNumber}:{' '}
-                                <InlineRichText text={item.exercise.prompt} />
-                              </span>
-                              <span className="leading-relaxed text-pillar-essay-fg">
-                                Góp ý: <InlineRichText text={item.feedback} />
-                              </span>
-                            </div>
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="xs"
-                              className="shrink-0 bg-card"
-                              onClick={() =>
-                                scrollToQuestion(item.questionNumber - 1)
-                              }
-                            >
-                              Xem câu {item.questionNumber}
-                            </Button>
-                          </li>
+                            Câu {item.questionNumber}
+                          </Button>
                         ))}
-                      </ul>
+                      </div>
                     </>
                   )}
                 </div>

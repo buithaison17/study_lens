@@ -39,6 +39,7 @@ app:
     base-url: ${OPENAI_BASE_URL:https://api.openai.com/v1}
     model: ${OPENAI_MODEL:gpt-5.4-mini}
     timeout-seconds: ${OPENAI_TIMEOUT_SECONDS:60}
+    reasoning-effort: ${OPENAI_REASONING_EFFORT:}
   upload:
     max-file-size-bytes: ${UPLOAD_MAX_FILE_SIZE_BYTES:15728640}
     max-extracted-chars: ${UPLOAD_MAX_EXTRACTED_CHARS:200000}

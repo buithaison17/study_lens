@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom'
 import { cn } from 'cn'
 import { CheckCircle2Icon } from 'lucide-react'
+import { InlineRichText } from '@/components/course/RichText'
 import {
   cleanLessonTitle,
   cleanStageTitle,
@@ -73,7 +74,7 @@ export function LessonCurriculumSidebar({
                   <span className="mr-1 text-primary tabular-nums">
                     {String(sIdx + 1).padStart(2, '0')}.
                   </span>
-                  {cleanStageTitle(stage.title)}
+                  <InlineRichText text={cleanStageTitle(stage.title)} />
                 </span>
                 {stage.completed ? (
                   <CheckCircle2Icon
@@ -112,7 +113,7 @@ export function LessonCurriculumSidebar({
                           <span className="mr-1 tabular-nums">
                             {sIdx + 1}.{lIdx + 1}
                           </span>
-                          {cleanLessonTitle(lesson.title)}
+                          <InlineRichText text={cleanLessonTitle(lesson.title)} />
                         </span>
                       </Link>
                     </li>
